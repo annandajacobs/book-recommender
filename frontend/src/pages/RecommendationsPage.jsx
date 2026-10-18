@@ -32,7 +32,7 @@ export default function RecommendationsPage() {
   const [step, setStep] = useState("loading");
   const [mode, setMode] = useState("objetivo");
   const [text, setText] = useState("");
-  const [nivel, setNivel] = useState("iniciante");
+  const [nivel, setNivel] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
   const endRef = useRef(null);
@@ -145,26 +145,36 @@ export default function RecommendationsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function handleCreateGoal(objetivo) {
-    push({ role: "user", kind: "text", text: objetivo });
+  async function handleCreateGoal(texto) {
+    push({ role: "user", kind: "text", text: texto });
     setSubmitting(true);
+    const typingId = push({ role: "system", kind: "typing", label: "Interpretando seu pedido…" });
     try {
+      const intent = await api.interpretIntent(texto, "objetivo");
+
+      const objetivo = (intent.objetivo || texto).trim();
+      // Prioridade: nível escolhido manualmente > inferido do texto > padrão
+      const nivelFinal = nivel ?? intent.nivel_conhecimento ?? "iniciante";
+      const nivelInferido = !nivel && !!intent.nivel_conhecimento;
+
       const toDeactivate = goals.filter((g) => g.ativo);
       for (const g of toDeactivate) {
         await api.updateGoal(g.id, { ativo: false });
       }
       const newGoal = await api.createGoal({
-        objetivo: objetivo.trim(),
-        nivel_conhecimento: nivel,
+        objetivo,
+        nivel_conhecimento: nivelFinal,
       });
       setGoals((prev) => [...prev.map((g) => ({ ...g, ativo: false })), newGoal]);
       setGoalId(newGoal.id);
       setText("");
 
-      push({
+      resolve(typingId, {
         role: "system",
         kind: "text",
-        text: `Anotado — "${objetivo.trim()}" (nível ${NIVEL_LABELS[nivel]}).`,
+        text:
+          `Anotado — "${objetivo}" (nível ${NIVEL_LABELS[nivelFinal]}` +
+          `${nivelInferido ? ", pelo que você contou" : ""}).`,
       });
 
       await runRecommendations(newGoal.id);
@@ -179,27 +189,51 @@ export default function RecommendationsPage() {
       }
       setStep("ready");
     } catch (err) {
-      push({ role: "system", kind: "error", text: err.message });
+      resolve(typingId, { role: "system", kind: "error", text: err.message });
     } finally {
       setSubmitting(false);
     }
   }
 
-  async function handleCreatePreference(genero) {
-    push({ role: "user", kind: "text", text: `Gosto de ${genero}` });
+    async function handleCreatePreference(texto) {
+    push({ role: "user", kind: "text", text: texto });
     setSubmitting(true);
+    const typingId = push({ role: "system", kind: "typing", label: "Identificando seus gêneros…" });
     try {
-      const newPref = await api.createPreference({ genero: genero.trim(), peso: 0.6 });
-      setPrefs((prev) => [...prev, newPref]);
+      const intent = await api.interpretIntent(texto, "genero");
+
+      const jaExistentes = new Set(prefs.map((p) => p.genero.toLowerCase()));
+      const novos = intent.generos.filter((g) => !jaExistentes.has(g.genero.toLowerCase()));
+
+      const criadas = [];
+      for (const g of novos) {
+        try {
+          criadas.push(await api.createPreference({ genero: g.genero, peso: g.peso }));
+        } catch {
+          // duplicata ou erro pontual: segue com os demais gêneros
+        }
+      }
+
       setText("");
-      push({
+
+      if (criadas.length === 0) {
+        resolve(typingId, {
+          role: "system",
+          kind: "text",
+          text: "Não encontrei gêneros novos para salvar — talvez você já tivesse cadastrado esses.",
+        });
+        return;
+      }
+
+      setPrefs((prev) => [...prev, ...criadas]);
+      resolve(typingId, {
         role: "system",
         kind: "text",
-        text: `Beleza, vou considerar mais livros de ${genero.trim()} a partir de agora.`,
+        text: `Beleza, vou considerar mais livros de ${criadas.map((p) => p.genero).join(", ")} a partir de agora.`,
       });
       if (goalId) await runRecommendations(goalId);
     } catch (err) {
-      push({ role: "system", kind: "error", text: err.message });
+      resolve(typingId, { role: "system", kind: "error", text: err.message });
     } finally {
       setSubmitting(false);
     }
