@@ -1,3 +1,5 @@
+from typing import Any
+
 from pydantic import BaseModel
 
 
@@ -74,3 +76,35 @@ class SingleCandidateResult(BaseModel):
 
     atende_objetivo: bool
     justificativa: str
+
+
+class GoalIntentResult(BaseModel):
+    """Intenção extraída no modo 'objetivo' (já normalizada pelo validador)."""
+
+    objetivo: str
+    nivel_conhecimento: str | None = None
+    """'iniciante' | 'intermediario' | 'avancado' | None (sem indício claro)."""
+
+
+class GenreItemRaw(BaseModel):
+    """Item de gênero como o LLM devolveu -- pode vir sujo (peso como texto etc.)."""
+
+    genero: str
+    peso: Any = None
+
+
+class GenreIntentRaw(BaseModel):
+    """Saída crua do LLM no modo 'gênero'. Aceita também lista de strings."""
+
+    generos: list[GenreItemRaw | str]
+
+
+class GenreItem(BaseModel):
+    genero: str
+    peso: float
+
+
+class GenreIntentResult(BaseModel):
+    """Intenção extraída no modo 'gênero' (já normalizada pelo validador)."""
+
+    generos: list[GenreItem]
