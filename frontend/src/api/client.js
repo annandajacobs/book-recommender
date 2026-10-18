@@ -87,6 +87,9 @@ export const api = {
   deletePreference: (id) =>
     request(`/api/v1/preferences/${id}`, { method: "DELETE" }),
 
+  interpretIntent: (texto, modo) =>
+    request("/api/v1/intent/interpret", { method: "POST", body: { texto, modo } }),
+
   getRecommendations: (goalId, signal) =>
     request(`/api/v1/recommendations/${goalId ? `?goal_id=${goalId}` : ""}`, { signal }),
 
