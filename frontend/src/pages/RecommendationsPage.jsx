@@ -30,6 +30,12 @@ function pipelineNote({ pipeline, fallback_usado }) {
   return origem + avaliacao;
 }
 
+const FEEDBACK_MENSAGENS = {
+  interessa: "Anotado! Vou buscar mais livros nessa linha.",
+  nao_interessa: "Entendido, não vou sugerir esse de novo nem livros muito parecidos.",
+  ja_li: "Beleza, não vou sugerir esse de novo.",
+};
+
 function uid() {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
 }
@@ -287,6 +293,23 @@ export default function RecommendationsPage() {
     });
   }
 
+  async function handleFeedback(book, feedback) {
+    try {
+      const updated = await api.setRecommendationFeedback(book.recomendacao_id, feedback);
+      if (feedback) {
+        push({ role: "system", kind: "text", text: FEEDBACK_MENSAGENS[feedback] });
+      }
+      return updated;
+    } catch (err) {
+      push({
+        role: "system",
+        kind: "error",
+        text: `Não consegui salvar sua opinião sobre "${book.titulo}": ${err.message}`,
+      });
+      throw err;
+    }
+  }
+
   const quickActions =
     step === "ready"
       ? [
@@ -358,7 +381,12 @@ export default function RecommendationsPage() {
                 ) : (
                   <div className="book-list">
                     {result.recomendacoes.map((book) => (
-                      <BookCard key={book.id} book={book} onAddToHistory={handleAddToHistory} />
+                      <BookCard
+                        key={book.recomendacao_id ?? book.id}
+                        book={book}
+                        onAddToHistory={handleAddToHistory}
+                        onFeedback={handleFeedback}
+                      />
                     ))}
                   </div>
                 )}

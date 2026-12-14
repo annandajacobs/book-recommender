@@ -701,6 +701,37 @@ button {
   text-decoration: none;
 }
 
+.book-feedback {
+  margin-top: var(--space-3);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.feedback-pill {
+  font-size: 11px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-raised);
+  color: var(--ink-soft);
+}
+
+.feedback-pill:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.feedback-pill.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.feedback-pill:disabled {
+  opacity: 0.6;
+}
+
 /* ---------- pipeline / fallback note ---------- */
 
 .pipeline-note {

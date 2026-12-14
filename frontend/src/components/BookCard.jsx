@@ -1,8 +1,30 @@
 import { useState } from "react";
 
-export default function BookCard({ book, onAddToHistory }) {
+const FEEDBACKS = [
+  { value: "interessa", label: "👍 Me interessa" },
+  { value: "nao_interessa", label: "👎 Não é pra mim" },
+  { value: "ja_li", label: "📗 Já li" },
+];
+
+export default function BookCard({ book, onAddToHistory, onFeedback }) {
   const [added, setAdded] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [feedback, setFeedback] = useState(book.feedback ?? null);
+  const [savingFeedback, setSavingFeedback] = useState(false);
+
+  async function handleFeedback(value) {
+    // Clicar no feedback já marcado desfaz.
+    const next = feedback === value ? null : value;
+    setSavingFeedback(true);
+    try {
+      const updated = await onFeedback(book, next);
+      setFeedback(updated.feedback ?? null);
+    } catch {
+      // o erro já é exibido na conversa por quem chamou
+    } finally {
+      setSavingFeedback(false);
+    }
+  }
 
   async function handleAdd() {
     setAdding(true);
@@ -63,6 +85,23 @@ export default function BookCard({ book, onAddToHistory }) {
             </span>
           )}
         </div>
+
+        {onFeedback && book.recomendacao_id && (
+          <div className="book-feedback" role="group" aria-label="O que achou da sugestão?">
+            {FEEDBACKS.map((f) => (
+              <button
+                key={f.value}
+                type="button"
+                className={"feedback-pill" + (feedback === f.value ? " active" : "")}
+                aria-pressed={feedback === f.value}
+                onClick={() => handleFeedback(f.value)}
+                disabled={savingFeedback}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="book-actions">
           {added ? (

@@ -90,8 +90,20 @@ export const api = {
   interpretIntent: (texto, modo) =>
     request("/api/v1/intent/interpret", { method: "POST", body: { texto, modo } }),
 
+  // POST: cada chamada gera e salva uma nova rodada de recomendações.
   getRecommendations: (goalId, signal) =>
-    request(`/api/v1/recommendations/${goalId ? `?goal_id=${goalId}` : ""}`, { signal }),
+    request("/api/v1/recommendations/", {
+      method: "POST",
+      body: { goal_id: goalId ?? null },
+      signal,
+    }),
+  listRecommendationHistory: (goalId) =>
+    request(`/api/v1/recommendations/historico${goalId ? `?goal_id=${goalId}` : ""}`),
+  setRecommendationFeedback: (itemId, feedback) =>
+    request(`/api/v1/recommendations/itens/${itemId}`, {
+      method: "PATCH",
+      body: { feedback },
+    }),
 
   listHistory: (statusFiltro) =>
     request(
