@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 from api.models.reading_history import FeedbackLeitura, StatusLeitura
 
@@ -15,6 +15,15 @@ class ReadingHistoryCreate(BaseModel):
 class ReadingHistoryUpdate(BaseModel):
     status: StatusLeitura | None = None
     feedback: FeedbackLeitura | None = None
+    """null explícito é permitido aqui: limpa o feedback."""
+
+    @field_validator("status")
+    @classmethod
+    def _rejeitar_status_nulo(cls, valor):
+        # status é coluna obrigatória: omitir mantém o atual; null vira 422.
+        if valor is None:
+            raise ValueError("não pode ser nulo; omita o campo para não alterá-lo")
+        return valor
 
 
 class ReadingHistoryOut(BaseModel):
