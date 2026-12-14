@@ -7,6 +7,9 @@ import main
 from api.core.config import settings
 from api.database.base import Base
 from api.database.session import get_db
+from api.services.recommendation_service import RecommendationService
+from api.v1.recommendations import get_recommendation_service
+from tests.fakes_api import GoogleBooksFake, LlmRoteiro
 
 
 @pytest.fixture(scope="session")
@@ -42,3 +45,13 @@ def client(db_session):
     with TestClient(main.app) as test_client:
         yield test_client
     main.app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def llm(client, db_session, monkeypatch):
+    monkeypatch.setattr(settings, "llm_avaliacao_em_lote", True)
+    roteiro = LlmRoteiro()
+    main.app.dependency_overrides[get_recommendation_service] = lambda: RecommendationService(
+        db_session, llm=roteiro, google_books=GoogleBooksFake()
+    )
+    return roteiro

@@ -1,6 +1,10 @@
+import json
+import logging
+from collections.abc import Iterator
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session, selectinload
 
 from api.core.deps import get_current_user
@@ -20,6 +24,8 @@ from api.services.recommendation_service import (
     item_para_saida,
     run_para_saida,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/recommendations", tags=["recommendations"])
 
@@ -47,6 +53,57 @@ def create_recommendations(
         return service.recommend(current_user, goal)
     except NoBooksFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+
+
+@router.post("/stream")
+def stream_recommendations(
+    payload: RecommendationRequest = RecommendationRequest(),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    service: RecommendationService = Depends(get_recommendation_service),
+):
+    """Como POST /, mas transmite o progresso de cada etapa (Server-Sent Events).
+
+    Eventos, em ordem:
+    - `progresso` (zero ou mais): {"etapa": "...", "mensagem": "..."}
+    - `resultado` (no sucesso): o mesmo corpo de POST /, já salvo
+    - `erro` (na falha): {"detail": "...", "status": 404 | 500}
+
+    Erros de objetivo (400/404) são respondidos antes do stream começar,
+    como no POST /.
+    """
+    goal = _resolver_objetivo(payload.goal_id, db, current_user)
+
+    def eventos() -> Iterator[str]:
+        try:
+            for tipo, dados in service.recommend_stream(current_user, goal):
+                if tipo == "progresso":
+                    yield _sse("progresso", dados)
+                else:
+                    yield _sse("resultado", dados.model_dump(mode="json"))
+        except NoBooksFoundError as e:
+            yield _sse("erro", {"detail": str(e), "status": status.HTTP_404_NOT_FOUND})
+        except Exception:
+            # O status HTTP (200) já foi enviado: o erro vai como evento.
+            logger.exception("Falha ao gerar recomendações (stream).")
+            yield _sse(
+                "erro",
+                {
+                    "detail": "Erro inesperado ao gerar recomendações. Tente de novo.",
+                    "status": status.HTTP_500_INTERNAL_SERVER_ERROR,
+                },
+            )
+
+    return StreamingResponse(
+        eventos(),
+        media_type="text/event-stream",
+        # Sem cache nem buffer de proxy: cada evento deve chegar na hora.
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+def _sse(evento: str, dados: dict) -> str:
+    return f"event: {evento}\ndata: {json.dumps(dados, ensure_ascii=False)}\n\n"
 
 
 @router.get("/historico", response_model=list[RecommendationOut])

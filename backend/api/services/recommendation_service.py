@@ -1,5 +1,5 @@
 import logging
-from dataclasses import dataclass
+from collections.abc import Iterator
 from difflib import SequenceMatcher
 
 import httpx
@@ -54,6 +54,12 @@ from api.models.user import User
 from api.models.user_goal import UserGoal
 from api.models.user_preference import UserPreference
 from api.schemas.recommendation import RecommendationOut, RecommendedBook
+from api.services.recommendation_graph import (
+    ContextoLeitor,
+    EstadoRecomendacao,
+    construir_grafo,
+    progresso,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,17 +77,6 @@ MAX_LIVROS_POR_LISTA_NO_PERFIL = 10
 MAX_JA_RECOMENDADOS_NO_PERFIL = 20
 
 MAX_RECOMENDACOES_ANTERIORES = 200
-
-
-@dataclass
-class ContextoLeitor:
-    """Tudo o que se sabe do leitor para uma rodada de recomendação."""
-
-    preferencias: list[UserPreference]
-    reading_history: list[ReadingHistory]
-    excluidos: list[RecommendedItem]
-    """Recomendações anteriores que não devem voltar nesta rodada."""
-    perfil: PerfilLeitor
 
 
 def item_para_saida(item: RecommendedItem) -> RecommendedBook:
@@ -146,6 +141,7 @@ class RecommendationService:
         self.db = db
         self.google_books = google_books or GoogleBooksClient()
         self.llm = llm or create_llm_client()
+        self.grafo = construir_grafo(self)
 
     def recommend(
         self,
@@ -153,9 +149,49 @@ class RecommendationService:
         goal: UserGoal,
     ) -> RecommendationOut:
         """Gera recomendações para o objetivo e salva a rodada no banco."""
-        contexto = self._carregar_contexto(user, goal)
-        resultado = self._gerar(user, goal, contexto)
-        return self._salvar(user, goal, resultado)
+        estado = self.grafo.invoke(self._estado_inicial(user, goal))
+        return self._salvar(user, goal, self._resultado(estado))
+
+    def recommend_stream(
+        self,
+        user: User,
+        goal: UserGoal,
+    ) -> Iterator[tuple[str, dict | RecommendationOut]]:
+        """
+        Como recommend(), mas vai devolvendo o progresso de cada etapa:
+        ("progresso", {"etapa", "mensagem"}) ... e, por fim,
+        ("resultado", RecommendationOut) já salvo.
+        """
+        estado_final: EstadoRecomendacao | None = None
+
+        for modo, dados in self.grafo.stream(
+            self._estado_inicial(user, goal), stream_mode=["custom", "values"]
+        ):
+            if modo == "custom":
+                yield "progresso", dados
+            else:
+                estado_final = dados
+
+        yield "resultado", self._salvar(user, goal, self._resultado(estado_final))
+
+    def _estado_inicial(self, user: User, goal: UserGoal) -> EstadoRecomendacao:
+        return {
+            "user": user,
+            "goal": goal,
+            "contexto": self._carregar_contexto(user, goal),
+            "pipeline": "descoberta",
+            "recomendacoes": [],
+            "fallback_usado": False,
+        }
+
+    @staticmethod
+    def _resultado(estado: EstadoRecomendacao) -> RecommendationOut:
+        return RecommendationOut(
+            objetivo=estado["goal"].objetivo,
+            recomendacoes=estado["recomendacoes"],
+            fallback_usado=estado["fallback_usado"],
+            pipeline=estado["pipeline"],
+        )
 
     def _carregar_contexto(self, user: User, goal: UserGoal) -> ContextoLeitor:
         preferencias = (
@@ -200,99 +236,105 @@ class RecommendationService:
             ),
         )
 
-    def _gerar(
-        self,
-        user: User,
-        goal: UserGoal,
-        contexto: ContextoLeitor,
-    ) -> RecommendationOut:
-        preferencias = contexto.preferencias
+    # ---------- nós do grafo (topologia em recommendation_graph.py) ----------
 
+    def no_descobrir(self, estado: EstadoRecomendacao) -> dict:
+        progresso("descobrir", "Pensando em livros para o seu pedido…")
         try:
-            candidatos_validados = self._descobrir_e_validar(goal.objetivo, contexto.perfil)
-        except (DiscoveryOutputError, LlmError, httpx.HTTPError) as exc:
-            logger.warning(
-                "Etapa de descoberta falhou. Caindo para pipeline legado: %s",
-                exc,
-            )
-            return self._recommend_legado(user=user, goal=goal, contexto=contexto)
+            descoberta = self._descobrir(estado["goal"].objetivo, estado["contexto"].perfil)
+        except (DiscoveryOutputError, LlmError) as exc:
+            logger.warning("Etapa de descoberta falhou. Caindo para pipeline legado: %s", exc)
+            return {"descoberta": None}
+        return {"descoberta": descoberta}
 
-        candidatos_novos = filter_candidates(
-            [validado.book for validado in candidatos_validados],
+    def no_validar(self, estado: EstadoRecomendacao) -> dict:
+        descoberta = estado["descoberta"]
+        progresso(
+            "validar", f"Conferindo {len(descoberta.candidatos)} sugestões no Google Books…"
+        )
+        try:
+            validados = self._validar(descoberta)
+        except httpx.HTTPError as exc:
+            logger.warning("Validação no Google Books falhou. Caindo para pipeline legado: %s", exc)
+            return {"candidatos": []}
+
+        contexto = estado["contexto"]
+        candidatos = filter_candidates(
+            [validado.book for validado in validados],
             contexto.reading_history,
             contexto.excluidos,
         )
-
-        status_por_id = {
-            validado.book.id: validado.status for validado in candidatos_validados
-        }
-
         logger.info(
             "%d candidatos validados restaram após o filtro de histórico e já recomendados.",
-            len(candidatos_novos),
+            len(candidatos),
         )
-
-        if not candidatos_novos:
+        if not candidatos:
             logger.warning(
                 "Nenhum candidato validado sobrou (tudo já lido, ou nada "
                 "confirmado no Google Books). Caindo para pipeline legado."
             )
-            return self._recommend_legado(user=user, goal=goal, contexto=contexto)
 
-        pontuados = [
-            (candidate, *score_candidate(candidate, user.idioma_preferido, preferencias))
-            for candidate in candidatos_novos
-        ]
-        pontuados.sort(key=lambda item: item[1], reverse=True)
-
-        top_candidatos = pontuados[:CANDIDATOS_PARA_LLM]
-
-        candidatos_por_id: dict[str, BookCandidate] = {
-            candidate.id: candidate for candidate, _, _ in top_candidatos
+        return {
+            "candidatos": candidatos,
+            "status_por_id": {validado.book.id: validado.status.value for validado in validados},
         }
 
-        ranking_candidates = [
-            RankingCandidate(
-                id=candidate.id,
-                titulo=candidate.titulo,
-                autor=candidate.autor,
-                idioma=candidate.idioma,
-                paginas=candidate.paginas,
-                categorias=candidate.categorias,
-                descricao=candidate.descricao,
-                score_deterministico=score,
-                motivo_score=motivo,
-                status_validacao=status_por_id.get(candidate.id, MatchStatus.VALIDADO).value,
+    def no_buscar_legado(self, estado: EstadoRecomendacao) -> dict:
+        progresso("buscar_legado", "Buscando outros livros por palavras-chave…")
+        candidatos = self._buscar_legado(estado["user"], estado["goal"], estado["contexto"])
+        return {"pipeline": "legado", "candidatos": candidatos, "status_por_id": {}}
+
+    def no_pontuar(self, estado: EstadoRecomendacao) -> dict:
+        candidatos = estado["candidatos"]
+        progresso("pontuar", f"Comparando {len(candidatos)} livros com o seu perfil…")
+        return {
+            "top_candidatos": self._pontuar(
+                candidatos, estado["user"], estado["contexto"].preferencias
             )
-            for candidate, score, motivo in top_candidatos
-        ]
+        }
+
+    def no_avaliar(self, estado: EstadoRecomendacao) -> dict:
+        top_candidatos = estado["top_candidatos"]
+        progresso(
+            "avaliar",
+            f"Lendo as descrições de {len(top_candidatos)} livros para escolher os melhores…",
+        )
+        prefixo = "[legado] " if estado["pipeline"] == "legado" else ""
+        ranking_candidates, candidatos_por_id = self._para_ranking(
+            top_candidatos, estado.get("status_por_id", {})
+        )
 
         try:
-            resultado_final = self._recomendar_via_llm(
-                goal=goal,
-                idioma_resposta=user.idioma_preferido or "pt",
+            recomendacoes = self._recomendar_via_llm(
+                goal=estado["goal"],
+                idioma_resposta=estado["user"].idioma_preferido or "pt",
                 ranking_candidates=ranking_candidates,
                 candidatos_por_id=candidatos_por_id,
             )
-            fallback_usado = False
         except CandidatosRejeitadosError as exc:
-            logger.info("%s Tentando candidatos do pipeline legado.", exc)
-            return self._recommend_legado(user=user, goal=goal, contexto=contexto)
+            if estado["pipeline"] == "descoberta":
+                logger.info("%s Tentando candidatos do pipeline legado.", exc)
+            else:
+                logger.info("%s%s Nenhuma recomendação será feita.", prefixo, exc)
+            return {"desfecho_avaliacao": "rejeitado", "recomendacoes": []}
         except (LlmOutputError, LlmError) as exc:
-            logger.warning(
-                "Reranking falhou. Usando fallback por score: %s",
-                exc,
-            )
-            resultado_final = self._fallback_por_score(top_candidatos)
-            fallback_usado = True
+            logger.warning("%sAvaliação falhou. Usando fallback por score: %s", prefixo, exc)
+            return {"desfecho_avaliacao": "falhou"}
 
-        return RecommendationOut(
-            objetivo=goal.objetivo,
-            recomendacoes=resultado_final,
-            fallback_usado=fallback_usado,
-            pipeline="descoberta",
-        )
+        return {
+            "desfecho_avaliacao": "aprovado",
+            "recomendacoes": recomendacoes,
+            "fallback_usado": False,
+        }
 
+    def no_fallback_score(self, estado: EstadoRecomendacao) -> dict:
+        progresso("fallback_score", "Escolhendo os livros mais compatíveis com o seu perfil…")
+        return {
+            "recomendacoes": self._fallback_por_score(estado["top_candidatos"]),
+            "fallback_usado": True,
+        }
+
+    # ---------- etapas ----------
 
     @staticmethod
     def _montar_perfil(
@@ -382,19 +424,17 @@ class RecommendationService:
         self.db.refresh(run)
         return run_para_saida(run)
 
-    def _descobrir_e_validar(
+    def _descobrir(
         self,
         objetivo: str,
         perfil: PerfilLeitor | None = None,
-    ) -> list[ValidatedBook]:
+    ) -> DiscoveryResult:
         """
-        1. Pede ao LLM uma lista de candidatos (título + autor),
-           sem nenhum dado externo -- é uma etapa de RECALL.
-        2. Confirma cada candidato no Google Books (em paralelo).
-        3. Descarta o que não bateu; mantém 'validado' e 'incerto'.
+        Pede ao LLM uma lista de candidatos (título, autor e gêneros), sem
+        nenhum dado externo -- é uma etapa de RECALL.
 
-        Levanta DiscoveryOutputError/LlmError se a chamada ao
-        LLM falhar -- quem chama decide cair no pipeline legado.
+        Levanta DiscoveryOutputError/LlmError se a chamada ao LLM falhar
+        ou não trouxer nada utilizável.
         """
         system_prompt, user_prompt = build_discovery_prompt(objetivo, perfil)
 
@@ -406,7 +446,13 @@ class RecommendationService:
             "LLM sugeriu %d candidatos na etapa de descoberta.",
             len(descoberta.candidatos),
         )
+        return descoberta
 
+    def _validar(self, descoberta: DiscoveryResult) -> list[ValidatedBook]:
+        """
+        Confirma cada candidato no Google Books (em paralelo) e descarta o
+        que não bateu; mantém 'validado' e 'incerto', sem ids repetidos.
+        """
         pares = self.google_books.validar_candidatos_descoberta(descoberta.candidatos)
 
         validados = []
@@ -439,6 +485,84 @@ class RecommendationService:
 
         return unicos
 
+    def _buscar_legado(
+        self,
+        user: User,
+        goal: UserGoal,
+        contexto: ContextoLeitor,
+    ) -> list[BookCandidate]:
+        """Busca por palavras-chave no Google Books (sem descoberta pelo LLM)."""
+        termos_busca = self._extrair_termos_busca(goal.objetivo)
+
+        logger.info("[legado] Termos utilizados na busca: %s", termos_busca)
+
+        query = build_query_from_goal(
+            objetivo=termos_busca,
+            idioma_preferido=user.idioma_preferido,
+            max_results=CANDIDATOS_DA_API,
+        )
+
+        candidatos_brutos = self.google_books.search(query)
+
+        logger.info("[legado] Google Books retornou %d candidatos.", len(candidatos_brutos))
+
+        candidatos_filtrados = filter_candidates(
+            candidatos_brutos, contexto.reading_history, contexto.excluidos
+        )
+
+        logger.info(
+            "[legado] %d candidatos permaneceram após o filtro.",
+            len(candidatos_filtrados),
+        )
+
+        if not candidatos_filtrados:
+            raise NoBooksFoundError(
+                "Nenhum livro novo encontrado para este objetivo "
+                "(todos já foram lidos ou a busca não retornou resultados)."
+            )
+
+        return candidatos_filtrados
+
+    @staticmethod
+    def _pontuar(
+        candidatos: list[BookCandidate],
+        user: User,
+        preferencias: list[UserPreference],
+    ) -> list[tuple[BookCandidate, float, str]]:
+        """Score determinístico; devolve os CANDIDATOS_PARA_LLM melhores."""
+        pontuados = [
+            (candidate, *score_candidate(candidate, user.idioma_preferido, preferencias))
+            for candidate in candidatos
+        ]
+        pontuados.sort(key=lambda item: item[1], reverse=True)
+        return pontuados[:CANDIDATOS_PARA_LLM]
+
+    @staticmethod
+    def _para_ranking(
+        top_candidatos: list[tuple[BookCandidate, float, str]],
+        status_por_id: dict[str, str],
+    ) -> tuple[list[RankingCandidate], dict[str, BookCandidate]]:
+        """
+        Monta o que vai para a avaliação do LLM. Só dados confirmados no
+        Google Books -- os gêneros inferidos na descoberta ficam de fora.
+        """
+        ranking_candidates = [
+            RankingCandidate(
+                id=candidate.id,
+                titulo=candidate.titulo,
+                autor=candidate.autor,
+                idioma=candidate.idioma,
+                paginas=candidate.paginas,
+                categorias=candidate.categorias,
+                descricao=candidate.descricao,
+                score_deterministico=score,
+                motivo_score=motivo,
+                status_validacao=status_por_id.get(candidate.id, MatchStatus.VALIDADO.value),
+            )
+            for candidate, score, motivo in top_candidatos
+        ]
+        candidatos_por_id = {candidate.id: candidate for candidate, _, _ in top_candidatos}
+        return ranking_candidates, candidatos_por_id
 
     def _recomendar_via_llm(
         self,
@@ -625,94 +749,6 @@ class RecommendationService:
             for posicao, (candidate, score, motivo) in enumerate(melhores, start=1)
         ]
 
-
-    def _recommend_legado(
-        self,
-        user: User,
-        goal: UserGoal,
-        contexto: ContextoLeitor,
-    ) -> RecommendationOut:
-        preferencias = contexto.preferencias
-
-        termos_busca = self._extrair_termos_busca(goal.objetivo)
-
-        logger.info("[legado] Termos utilizados na busca: %s", termos_busca)
-
-        query = build_query_from_goal(
-            objetivo=termos_busca,
-            idioma_preferido=user.idioma_preferido,
-            max_results=CANDIDATOS_DA_API,
-        )
-
-        candidatos_brutos = self.google_books.search(query)
-
-        logger.info("[legado] Google Books retornou %d candidatos.", len(candidatos_brutos))
-
-        candidatos_filtrados = filter_candidates(
-            candidatos_brutos, contexto.reading_history, contexto.excluidos
-        )
-
-        logger.info(
-            "[legado] %d candidatos permaneceram após o filtro.",
-            len(candidatos_filtrados),
-        )
-
-        if not candidatos_filtrados:
-            raise NoBooksFoundError(
-                "Nenhum livro novo encontrado para este objetivo "
-                "(todos já foram lidos ou a busca não retornou resultados)."
-            )
-
-        pontuados = [
-            (candidate, *score_candidate(candidate, user.idioma_preferido, preferencias))
-            for candidate in candidatos_filtrados
-        ]
-        pontuados.sort(key=lambda item: item[1], reverse=True)
-
-        top_candidatos = pontuados[:CANDIDATOS_PARA_LLM]
-
-        candidatos_por_id: dict[str, BookCandidate] = {
-            candidate.id: candidate for candidate, _, _ in top_candidatos
-        }
-
-        ranking_candidates = [
-            RankingCandidate(
-                id=candidate.id,
-                titulo=candidate.titulo,
-                autor=candidate.autor,
-                idioma=candidate.idioma,
-                paginas=candidate.paginas,
-                categorias=candidate.categorias,
-                descricao=candidate.descricao,
-                score_deterministico=score,
-                motivo_score=motivo,
-            )
-            for candidate, score, motivo in top_candidatos
-        ]
-
-        try:
-            resultado_final = self._recomendar_via_llm(
-                goal=goal,
-                idioma_resposta=user.idioma_preferido or "pt",
-                ranking_candidates=ranking_candidates,
-                candidatos_por_id=candidatos_por_id,
-            )
-            fallback_usado = False
-        except CandidatosRejeitadosError as exc:
-            logger.info("[legado] %s Nenhuma recomendação será feita.", exc)
-            resultado_final = []
-            fallback_usado = False
-        except (LlmOutputError, LlmError) as exc:
-            logger.warning("[legado] LLM falhou. Usando fallback determinístico: %s", exc)
-            resultado_final = self._fallback_por_score(top_candidatos)
-            fallback_usado = True
-
-        return RecommendationOut(
-            objetivo=goal.objetivo,
-            recomendacoes=resultado_final,
-            fallback_usado=fallback_usado,
-            pipeline="legado",
-        )
 
     def _extrair_termos_busca(self, objetivo: str) -> str:
         try:

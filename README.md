@@ -23,6 +23,9 @@ book-recommender/
 4. O backend utiliza o contexto do usuário para **descobrir candidatos** semanticamente via LLM. Os candidatos são então **validados** contra
    o Google Books (existe? dados batem?) e
    **ranqueados** por regras determinísticas (`POST /api/v1/recommendations/`).
+   As etapas são orquestradas como um grafo LangGraph
+   (`services/recommendation_graph.py`), e `POST /api/v1/recommendations/stream`
+   transmite o progresso de cada uma (Server-Sent Events) para o chat.
    Cada rodada é salva (`GET /api/v1/recommendations/historico`), e livros
    já recomendados para o mesmo objetivo não se repetem.
 5. Cada livro recomendado recebe **feedback** ("me interessa", "não é pra
@@ -53,7 +56,8 @@ api/
     llm/                     # prompts de descoberta, validação da saída do LLM
     google_books/            # client, query builder, validação de metadados
   services/
-    recommendation_service.py  # orquestra: descoberta -> validação -> ranking
+    recommendation_graph.py    # grafo LangGraph: etapas, desvios e estado
+    recommendation_service.py  # etapas do grafo, contexto do leitor e persistência
   routers/                  # auth, goals, preferences, recommendations, reading-history
 main.py                     # app FastAPI, CORS, registro de routers
 ```
