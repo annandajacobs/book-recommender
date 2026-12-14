@@ -22,8 +22,13 @@ book-recommender/
    os resultados.
 4. O backend utiliza o contexto do usuário para **descobrir candidatos** semanticamente via LLM. Os candidatos são então **validados** contra
    o Google Books (existe? dados batem?) e
-   **ranqueados** por regras determinísticas (`GET /api/v1/recommendations`).
-5. Livros aceitos podem ser marcados no **histórico de leitura**
+   **ranqueados** por regras determinísticas (`POST /api/v1/recommendations/`).
+   Cada rodada é salva (`GET /api/v1/recommendations/historico`), e livros
+   já recomendados para o mesmo objetivo não se repetem.
+5. Cada livro recomendado recebe **feedback** ("me interessa", "não é pra
+   mim", "já li" — `PATCH /api/v1/recommendations/itens/{id}`), que entra
+   no perfil usado nas próximas descobertas.
+6. Livros aceitos podem ser marcados no **histórico de leitura**
    (`/api/v1/reading-history`), com status (lendo, lido, etc.).
 
 No frontend, o fluxo de recomendação é apresentado por meio de uma interface conversacional (ver seção [Frontend](#frontend) abaixo). A API permanece REST e recebe operações estruturadas, como criação de objetivos e preferências. O LLM é utilizado no backend especificamente para a descoberta semântica dos livros, e não para interpretar cada mensagem da conversa.

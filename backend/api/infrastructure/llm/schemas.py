@@ -81,6 +81,12 @@ class PerfilLeitor(BaseModel):
     livros_que_nao_gostou: list[str] = []
     livros_ja_lidos: list[str] = []
     """Demais livros do histórico (sem feedback): só para não repetir."""
+    sugestoes_que_interessaram: list[str] = []
+    """Recomendações anteriores que o leitor marcou como interessantes."""
+    sugestoes_recusadas: list[str] = []
+    """Recomendações anteriores que o leitor marcou como "não é pra mim"."""
+    livros_ja_recomendados: list[str] = []
+    """Já recomendados para este objetivo, sem feedback: só para não repetir."""
 
 
 class DiscoveryResult(BaseModel):

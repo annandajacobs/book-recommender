@@ -8,6 +8,7 @@ from api.database.base import Base
 
 if TYPE_CHECKING:
     from api.models.reading_history import ReadingHistory
+    from api.models.recommendation import RecommendationRun
     from api.models.user_goal import UserGoal
     from api.models.user_preference import UserPreference
 
@@ -27,3 +28,4 @@ class User(Base):
     preferences: Mapped[list["UserPreference"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     goals: Mapped[list["UserGoal"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     reading_history: Mapped[list["ReadingHistory"]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    recommendation_runs: Mapped[list["RecommendationRun"]] = relationship(back_populates="user", cascade="all, delete-orphan")

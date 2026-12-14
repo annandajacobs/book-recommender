@@ -1,8 +1,9 @@
 import logging
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 
 import httpx
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, contains_eager
 
 from api.core.config import settings
 from api.domain.scoring import score_candidate
@@ -44,6 +45,11 @@ from api.infrastructure.llm.schemas import (
     SingleCandidateResult,
 )
 from api.models.reading_history import FeedbackLeitura, ReadingHistory
+from api.models.recommendation import (
+    FeedbackRecomendacao,
+    RecommendationRun,
+    RecommendedItem,
+)
 from api.models.user import User
 from api.models.user_goal import UserGoal
 from api.models.user_preference import UserPreference
@@ -61,6 +67,53 @@ RECOMENDACOES_FINAIS = 3
 MAX_GENEROS_NO_PERFIL = 8
 
 MAX_LIVROS_POR_LISTA_NO_PERFIL = 10
+
+MAX_JA_RECOMENDADOS_NO_PERFIL = 20
+
+MAX_RECOMENDACOES_ANTERIORES = 200
+
+
+@dataclass
+class ContextoLeitor:
+    """Tudo o que se sabe do leitor para uma rodada de recomendação."""
+
+    preferencias: list[UserPreference]
+    reading_history: list[ReadingHistory]
+    excluidos: list[RecommendedItem]
+    """Recomendações anteriores que não devem voltar nesta rodada."""
+    perfil: PerfilLeitor
+
+
+def item_para_saida(item: RecommendedItem) -> RecommendedBook:
+    """Converte um item salvo no formato da API."""
+    return RecommendedBook(
+        id=item.book_id,
+        titulo=item.titulo,
+        autor=item.autor,
+        thumbnail=item.thumbnail,
+        categorias=item.categorias,
+        average_rating=item.average_rating,
+        ratings_count=item.ratings_count,
+        posicao=item.posicao,
+        score_deterministico=item.score_deterministico,
+        justificativa=item.justificativa,
+        status_validacao=item.status_validacao,
+        recomendacao_id=item.id,
+        feedback=item.feedback,
+    )
+
+
+def run_para_saida(run: RecommendationRun) -> RecommendationOut:
+    """Converte uma rodada salva no formato da API."""
+    return RecommendationOut(
+        id=run.id,
+        goal_id=run.goal_id,
+        objetivo=run.objetivo,
+        pipeline=run.pipeline,
+        fallback_usado=run.fallback_usado,
+        created_at=run.created_at,
+        recomendacoes=[item_para_saida(item) for item in run.itens],
+    )
 
 
 def _valor_nivel(goal: UserGoal) -> str | None:
@@ -99,7 +152,12 @@ class RecommendationService:
         user: User,
         goal: UserGoal,
     ) -> RecommendationOut:
+        """Gera recomendações para o objetivo e salva a rodada no banco."""
+        contexto = self._carregar_contexto(user, goal)
+        resultado = self._gerar(user, goal, contexto)
+        return self._salvar(user, goal, resultado)
 
+    def _carregar_contexto(self, user: User, goal: UserGoal) -> ContextoLeitor:
         preferencias = (
             self.db.query(UserPreference)
             .filter(UserPreference.user_id == user.id)
@@ -113,25 +171,56 @@ class RecommendationService:
             .all()
         )
 
-        perfil = self._montar_perfil(user, goal, preferencias, reading_history)
+        recomendados_antes = (
+            self.db.query(RecommendedItem)
+            .join(RecommendedItem.run)
+            .options(contains_eager(RecommendedItem.run))
+            .filter(RecommendedItem.user_id == user.id)
+            .order_by(RecommendedItem.id.desc())
+            .limit(MAX_RECOMENDACOES_ANTERIORES)
+            .all()
+        )
+
+        # Não voltam: o que já foi recomendado para ESTE objetivo (o usuário
+        # quer novidades ao buscar de novo) e, em qualquer objetivo, o que
+        # foi recusado ou marcado como "já li".
+        excluidos = [
+            item
+            for item in recomendados_antes
+            if item.run.goal_id == goal.id
+            or item.feedback in (FeedbackRecomendacao.NAO_INTERESSA, FeedbackRecomendacao.JA_LI)
+        ]
+
+        return ContextoLeitor(
+            preferencias=preferencias,
+            reading_history=reading_history,
+            excluidos=excluidos,
+            perfil=self._montar_perfil(
+                user, goal, preferencias, reading_history, recomendados_antes, excluidos
+            ),
+        )
+
+    def _gerar(
+        self,
+        user: User,
+        goal: UserGoal,
+        contexto: ContextoLeitor,
+    ) -> RecommendationOut:
+        preferencias = contexto.preferencias
 
         try:
-            candidatos_validados = self._descobrir_e_validar(goal.objetivo, perfil)
+            candidatos_validados = self._descobrir_e_validar(goal.objetivo, contexto.perfil)
         except (DiscoveryOutputError, LlmError, httpx.HTTPError) as exc:
             logger.warning(
                 "Etapa de descoberta falhou. Caindo para pipeline legado: %s",
                 exc,
             )
-            return self._recommend_legado(
-                user=user,
-                goal=goal,
-                preferencias=preferencias,
-                reading_history=reading_history,
-            )
+            return self._recommend_legado(user=user, goal=goal, contexto=contexto)
 
         candidatos_novos = filter_candidates(
             [validado.book for validado in candidatos_validados],
-            reading_history,
+            contexto.reading_history,
+            contexto.excluidos,
         )
 
         status_por_id = {
@@ -139,7 +228,7 @@ class RecommendationService:
         }
 
         logger.info(
-            "%d candidatos validados restaram após o filtro de histórico.",
+            "%d candidatos validados restaram após o filtro de histórico e já recomendados.",
             len(candidatos_novos),
         )
 
@@ -148,12 +237,7 @@ class RecommendationService:
                 "Nenhum candidato validado sobrou (tudo já lido, ou nada "
                 "confirmado no Google Books). Caindo para pipeline legado."
             )
-            return self._recommend_legado(
-                user=user,
-                goal=goal,
-                preferencias=preferencias,
-                reading_history=reading_history,
-            )
+            return self._recommend_legado(user=user, goal=goal, contexto=contexto)
 
         pontuados = [
             (candidate, *score_candidate(candidate, user.idioma_preferido, preferencias))
@@ -193,12 +277,7 @@ class RecommendationService:
             fallback_usado = False
         except CandidatosRejeitadosError as exc:
             logger.info("%s Tentando candidatos do pipeline legado.", exc)
-            return self._recommend_legado(
-                user=user,
-                goal=goal,
-                preferencias=preferencias,
-                reading_history=reading_history,
-            )
+            return self._recommend_legado(user=user, goal=goal, contexto=contexto)
         except (LlmOutputError, LlmError) as exc:
             logger.warning(
                 "Reranking falhou. Usando fallback por score: %s",
@@ -221,15 +300,24 @@ class RecommendationService:
         goal: UserGoal,
         preferencias: list[UserPreference],
         reading_history: list[ReadingHistory],
+        recomendados_antes: list[RecommendedItem] = (),
+        excluidos: list[RecommendedItem] = (),
     ) -> PerfilLeitor:
         """
-        Resume o que sabemos do leitor para a descoberta. O histórico chega
-        do mais recente para o mais antigo; cada lista é limitada para o
-        prompt não crescer sem controle.
+        Resume o que sabemos do leitor para a descoberta. Histórico e
+        recomendações chegam do mais recente para o mais antigo; cada lista
+        é limitada para o prompt não crescer sem controle.
         """
 
-        def rotulo(entrada: ReadingHistory) -> str:
-            return f"{entrada.titulo} — {entrada.autor}" if entrada.autor else entrada.titulo
+        def rotulo(livro: ReadingHistory | RecommendedItem) -> str:
+            return f"{livro.titulo} — {livro.autor}" if livro.autor else livro.titulo
+
+        def rotulos(livros, limite: int = MAX_LIVROS_POR_LISTA_NO_PERFIL) -> list[str]:
+            # Sem repetir: o mesmo livro pode ter sido recomendado mais de uma vez.
+            return list(dict.fromkeys(rotulo(livro) for livro in livros))[:limite]
+
+        def com_feedback(feedback: FeedbackRecomendacao) -> list[RecommendedItem]:
+            return [item for item in recomendados_antes if item.feedback == feedback]
 
         gostou = [e for e in reading_history if e.feedback == FeedbackLeitura.GOSTOU]
         nao_gostou = [e for e in reading_history if e.feedback == FeedbackLeitura.NAO_GOSTOU]
@@ -248,12 +336,51 @@ class RecommendationService:
                 GeneroFavorito(genero=p.genero, peso=p.peso)
                 for p in generos[:MAX_GENEROS_NO_PERFIL]
             ],
-            livros_que_gostou=[rotulo(e) for e in gostou[:MAX_LIVROS_POR_LISTA_NO_PERFIL]],
-            livros_que_nao_gostou=[
-                rotulo(e) for e in nao_gostou[:MAX_LIVROS_POR_LISTA_NO_PERFIL]
-            ],
-            livros_ja_lidos=[rotulo(e) for e in demais[:MAX_LIVROS_POR_LISTA_NO_PERFIL]],
+            livros_que_gostou=rotulos(gostou),
+            livros_que_nao_gostou=rotulos(nao_gostou),
+            livros_ja_lidos=rotulos([*demais, *com_feedback(FeedbackRecomendacao.JA_LI)]),
+            sugestoes_que_interessaram=rotulos(com_feedback(FeedbackRecomendacao.INTERESSA)),
+            sugestoes_recusadas=rotulos(com_feedback(FeedbackRecomendacao.NAO_INTERESSA)),
+            livros_ja_recomendados=rotulos(
+                [item for item in excluidos if item.feedback is None],
+                MAX_JA_RECOMENDADOS_NO_PERFIL,
+            ),
         )
+
+    def _salvar(
+        self,
+        user: User,
+        goal: UserGoal,
+        resultado: RecommendationOut,
+    ) -> RecommendationOut:
+        run = RecommendationRun(
+            user_id=user.id,
+            goal_id=goal.id,
+            objetivo=resultado.objetivo,
+            pipeline=resultado.pipeline,
+            fallback_usado=resultado.fallback_usado,
+            itens=[
+                RecommendedItem(
+                    user_id=user.id,
+                    book_id=livro.id,
+                    titulo=livro.titulo,
+                    autor=livro.autor,
+                    thumbnail=livro.thumbnail,
+                    categorias=livro.categorias,
+                    average_rating=livro.average_rating,
+                    ratings_count=livro.ratings_count,
+                    posicao=livro.posicao,
+                    score_deterministico=livro.score_deterministico,
+                    justificativa=livro.justificativa,
+                    status_validacao=livro.status_validacao,
+                )
+                for livro in resultado.recomendacoes
+            ],
+        )
+        self.db.add(run)
+        self.db.commit()
+        self.db.refresh(run)
+        return run_para_saida(run)
 
     def _descobrir_e_validar(
         self,
@@ -503,9 +630,9 @@ class RecommendationService:
         self,
         user: User,
         goal: UserGoal,
-        preferencias: list[UserPreference],
-        reading_history: list[ReadingHistory],
+        contexto: ContextoLeitor,
     ) -> RecommendationOut:
+        preferencias = contexto.preferencias
 
         termos_busca = self._extrair_termos_busca(goal.objetivo)
 
@@ -521,7 +648,9 @@ class RecommendationService:
 
         logger.info("[legado] Google Books retornou %d candidatos.", len(candidatos_brutos))
 
-        candidatos_filtrados = filter_candidates(candidatos_brutos, reading_history)
+        candidatos_filtrados = filter_candidates(
+            candidatos_brutos, contexto.reading_history, contexto.excluidos
+        )
 
         logger.info(
             "[legado] %d candidatos permaneceram após o filtro.",

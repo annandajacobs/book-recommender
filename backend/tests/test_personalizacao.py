@@ -14,6 +14,7 @@ from api.infrastructure.llm.schemas import (
     PerfilLeitor,
 )
 from api.models.reading_history import FeedbackLeitura, ReadingHistory
+from api.models.recommendation import RecommendedItem
 from api.models.user import User
 from api.models.user_goal import NivelConhecimento, UserGoal
 from api.models.user_preference import UserPreference
@@ -21,6 +22,7 @@ from api.services.recommendation_service import (
     MAX_LIVROS_POR_LISTA_NO_PERFIL,
     RecommendationService,
 )
+from tests.test_batch_evaluation import FakeDb as FakeDbBase
 from tests.test_batch_evaluation import FakeGoogleBooks, FakeQuery
 
 # ---------- comparação de gênero (scoring) ----------
@@ -195,9 +197,13 @@ def test_perfil_limita_o_tamanho_das_listas():
 # ---------- integração no serviço ----------
 
 
-class FakeDb:
+class FakeDb(FakeDbBase):
     def __init__(self, preferencias, historico):
-        self.por_modelo = {UserPreference: preferencias, ReadingHistory: historico}
+        self.por_modelo = {
+            UserPreference: preferencias,
+            ReadingHistory: historico,
+            RecommendedItem: [],
+        }
 
     def query(self, model):
         return FakeQuery(self.por_modelo[model])

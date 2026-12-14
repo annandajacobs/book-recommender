@@ -62,8 +62,13 @@ PERSONALIZAÇÃO (campo opcional "perfil_leitor"):
   gosto do leitor: quando o objetivo permitir, prefira obras afins.
 - "livros_que_nao_gostou" indica o que evitar: não sugira obras muito
   parecidas com elas (mesma série ou mesma proposta).
+- "sugestoes_que_interessaram" são recomendações anteriores que o leitor
+  aprovou: mais um sinal de gosto. "sugestoes_recusadas" são as que ele
+  recusou: evite obras muito parecidas com elas.
 - NÃO sugira nenhuma obra que já esteja em "livros_que_gostou",
-  "livros_que_nao_gostou" ou "livros_ja_lidos".
+  "livros_que_nao_gostou", "livros_ja_lidos", "sugestoes_que_interessaram",
+  "sugestoes_recusadas" ou "livros_ja_recomendados". O leitor quer
+  sugestões NOVAS.
 - "idioma_preferido": entre opções equivalentes, prefira obras com
   edição nesse idioma.
 

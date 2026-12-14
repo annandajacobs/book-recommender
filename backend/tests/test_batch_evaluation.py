@@ -189,15 +189,26 @@ class FakeQuery:
     def order_by(self, *args):
         return self
 
+    join = options = limit = order_by
+
     def all(self):
         return self.resultado
 
 
 class FakeDb:
-    """Usuário sem preferências nem histórico."""
+    """Usuário sem preferências, histórico nem recomendações anteriores."""
 
     def query(self, model):
         return FakeQuery()
+
+    def add(self, obj):
+        pass
+
+    def commit(self):
+        pass
+
+    def refresh(self, obj):
+        pass
 
 
 LIVROS_DESCOBERTA = [
