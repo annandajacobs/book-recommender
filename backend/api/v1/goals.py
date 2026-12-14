@@ -54,9 +54,9 @@ def update_goal(
     goal = _get_owned_goal(goal_id, db, current_user)
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(goal, field, value)
-        db.commit()
-        db.refresh(goal)
-        return goal
+    db.commit()
+    db.refresh(goal)
+    return goal
 
 
 @router.delete("/{goal_id}", status_code=status.HTTP_204_NO_CONTENT)
