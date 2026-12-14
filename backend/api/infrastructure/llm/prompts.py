@@ -39,6 +39,12 @@ REGRAS OBRIGATÓRIAS:
 6. A justificativa deve ser curta, objetiva, no idioma indicado em
    "idioma_resposta", e citar apenas evidências presentes nos dados
    fornecidos.
+
+7. "nivel_conhecimento" só vale para objetivos de estudo ou
+   aprendizado. Nesses casos, marque false se a descrição indicar
+   CLARAMENTE um nível incompatível (ex.: obra avançada para um
+   iniciante). Se a descrição não disser nada sobre o nível, não
+   rejeite por isso. Ignore o nível em ficção ou leitura por lazer.
 """
 
 
@@ -48,7 +54,7 @@ Você é um sistema de avaliação de recomendação de livros.
 Sua tarefa é decidir se UM ÚNICO livro candidato atende ao objetivo
 do usuário. Registre a decisão no campo "atende_objetivo" (true/false).
 {REGRAS_AVALIACAO}
-7. Responda SOMENTE com JSON válido, neste formato exato:
+8. Responda SOMENTE com JSON válido, neste formato exato:
 
 {{
   "atende_objetivo": true,
@@ -68,14 +74,14 @@ Registre cada decisão no campo "atende_objetivo" (true/false).
 
 Cada candidato da lista segue as regras abaixo.
 {REGRAS_AVALIACAO}
-7. Avalie TODOS os candidatos recebidos, exatamente uma vez cada, usando
+8. Avalie TODOS os candidatos recebidos, exatamente uma vez cada, usando
    o "id" do candidato sem alterá-lo. Não inclua livros que não estão
    na lista.
 
-8. Avalie cada candidato por si só: não deixe de aprovar um livro só
+9. Avalie cada candidato por si só: não deixe de aprovar um livro só
    porque outro da lista também atende.
 
-9. Responda SOMENTE com JSON válido, neste formato exato:
+10. Responda SOMENTE com JSON válido, neste formato exato:
 
 {{
   "avaliacoes": [
@@ -95,6 +101,7 @@ def build_single_candidate_prompt(
     objetivo_usuario: str,
     idioma_resposta: str,
     candidato: RankingCandidate,
+    nivel_conhecimento: str | None = None,
 ) -> tuple[str, str]:
     """
     Retorna (system_prompt, user_prompt) para avaliar UM candidato por vez.
@@ -102,6 +109,7 @@ def build_single_candidate_prompt(
 
     payload = {
         "objetivo_usuario": objetivo_usuario,
+        "nivel_conhecimento": nivel_conhecimento,
         "idioma_resposta": idioma_resposta,
         "candidato": candidato.model_dump(),
     }
@@ -119,6 +127,7 @@ def build_batch_evaluation_prompt(
     objetivo_usuario: str,
     idioma_resposta: str,
     candidatos: list[RankingCandidate],
+    nivel_conhecimento: str | None = None,
 ) -> tuple[str, str]:
     """
     Retorna (system_prompt, user_prompt) para avaliar TODOS os candidatos
@@ -127,6 +136,7 @@ def build_batch_evaluation_prompt(
 
     payload = {
         "objetivo_usuario": objetivo_usuario,
+        "nivel_conhecimento": nivel_conhecimento,
         "idioma_resposta": idioma_resposta,
         "candidatos": [candidato.model_dump() for candidato in candidatos],
     }

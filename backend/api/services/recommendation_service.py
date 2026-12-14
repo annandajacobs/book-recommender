@@ -37,11 +37,13 @@ from api.infrastructure.llm.schemas import (
     AvaliacaoCandidato,
     AvaliacaoLoteResult,
     DiscoveryResult,
+    GeneroFavorito,
     KeywordExtractionResult,
+    PerfilLeitor,
     RankingCandidate,
     SingleCandidateResult,
 )
-from api.models.reading_history import ReadingHistory
+from api.models.reading_history import FeedbackLeitura, ReadingHistory
 from api.models.user import User
 from api.models.user_goal import UserGoal
 from api.models.user_preference import UserPreference
@@ -55,6 +57,16 @@ CANDIDATOS_PARA_LLM = 8
 CANDIDATOS_DA_API = 40
 
 RECOMENDACOES_FINAIS = 3
+
+MAX_GENEROS_NO_PERFIL = 8
+
+MAX_LIVROS_POR_LISTA_NO_PERFIL = 10
+
+
+def _valor_nivel(goal: UserGoal) -> str | None:
+    """nivel_conhecimento como texto ('iniciante'...), aceitando enum ou str."""
+    nivel = goal.nivel_conhecimento
+    return getattr(nivel, "value", nivel)
 
 
 class NoBooksFoundError(Exception):
@@ -97,11 +109,14 @@ class RecommendationService:
         reading_history = (
             self.db.query(ReadingHistory)
             .filter(ReadingHistory.user_id == user.id)
+            .order_by(ReadingHistory.started_at.desc())
             .all()
         )
 
+        perfil = self._montar_perfil(user, goal, preferencias, reading_history)
+
         try:
-            candidatos_validados = self._descobrir_e_validar(goal.objetivo)
+            candidatos_validados = self._descobrir_e_validar(goal.objetivo, perfil)
         except (DiscoveryOutputError, LlmError, httpx.HTTPError) as exc:
             logger.warning(
                 "Etapa de descoberta falhou. Caindo para pipeline legado: %s",
@@ -200,7 +215,51 @@ class RecommendationService:
         )
 
 
-    def _descobrir_e_validar(self, objetivo: str) -> list[ValidatedBook]:
+    @staticmethod
+    def _montar_perfil(
+        user: User,
+        goal: UserGoal,
+        preferencias: list[UserPreference],
+        reading_history: list[ReadingHistory],
+    ) -> PerfilLeitor:
+        """
+        Resume o que sabemos do leitor para a descoberta. O histórico chega
+        do mais recente para o mais antigo; cada lista é limitada para o
+        prompt não crescer sem controle.
+        """
+
+        def rotulo(entrada: ReadingHistory) -> str:
+            return f"{entrada.titulo} — {entrada.autor}" if entrada.autor else entrada.titulo
+
+        gostou = [e for e in reading_history if e.feedback == FeedbackLeitura.GOSTOU]
+        nao_gostou = [e for e in reading_history if e.feedback == FeedbackLeitura.NAO_GOSTOU]
+        demais = [
+            e
+            for e in reading_history
+            if e.feedback not in (FeedbackLeitura.GOSTOU, FeedbackLeitura.NAO_GOSTOU)
+        ]
+
+        generos = sorted(preferencias, key=lambda p: p.peso, reverse=True)
+
+        return PerfilLeitor(
+            nivel_conhecimento=_valor_nivel(goal),
+            idioma_preferido=user.idioma_preferido,
+            generos_favoritos=[
+                GeneroFavorito(genero=p.genero, peso=p.peso)
+                for p in generos[:MAX_GENEROS_NO_PERFIL]
+            ],
+            livros_que_gostou=[rotulo(e) for e in gostou[:MAX_LIVROS_POR_LISTA_NO_PERFIL]],
+            livros_que_nao_gostou=[
+                rotulo(e) for e in nao_gostou[:MAX_LIVROS_POR_LISTA_NO_PERFIL]
+            ],
+            livros_ja_lidos=[rotulo(e) for e in demais[:MAX_LIVROS_POR_LISTA_NO_PERFIL]],
+        )
+
+    def _descobrir_e_validar(
+        self,
+        objetivo: str,
+        perfil: PerfilLeitor | None = None,
+    ) -> list[ValidatedBook]:
         """
         1. Pede ao LLM uma lista de candidatos (título + autor),
            sem nenhum dado externo -- é uma etapa de RECALL.
@@ -210,7 +269,7 @@ class RecommendationService:
         Levanta DiscoveryOutputError/LlmError se a chamada ao
         LLM falhar -- quem chama decide cair no pipeline legado.
         """
-        system_prompt, user_prompt = build_discovery_prompt(objetivo)
+        system_prompt, user_prompt = build_discovery_prompt(objetivo, perfil)
 
         raw_output = self.llm.chat_json(system_prompt, user_prompt, schema=DiscoveryResult)
 
@@ -370,6 +429,7 @@ class RecommendationService:
             objetivo_usuario=goal.objetivo,
             idioma_resposta=idioma_resposta,
             candidatos=ranking_candidates,
+            nivel_conhecimento=_valor_nivel(goal),
         )
         raw_output = self.llm.chat_json(
             system_prompt, user_prompt, schema=AvaliacaoLoteResult
@@ -386,6 +446,7 @@ class RecommendationService:
             objetivo_usuario=goal.objetivo,
             idioma_resposta=idioma_resposta,
             candidato=candidate,
+            nivel_conhecimento=_valor_nivel(goal),
         )
         try:
             raw_output = self.llm.chat_json(

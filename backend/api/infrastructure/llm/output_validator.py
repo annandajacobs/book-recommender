@@ -62,6 +62,20 @@ def validate_batch_evaluation_output(
     return decisoes
 
 
+MAX_GENEROS_POR_CANDIDATO = 3
+GENERO_MAX_CHARS = 50
+
+
+def _normalizar_generos(generos: list[str]) -> list[str]:
+    """Minúsculas, espaços colapsados, sem vazios nem repetidos, no máximo 3."""
+    normalizados: list[str] = []
+    for genero in generos:
+        nome = " ".join(genero.split()).lower()[:GENERO_MAX_CHARS]
+        if nome and nome not in normalizados:
+            normalizados.append(nome)
+    return normalizados[:MAX_GENEROS_POR_CANDIDATO]
+
+
 def validate_discovery_output(raw_output: str) -> DiscoveryResult:
     """
     Valida a saída da etapa de descoberta (recall).
@@ -103,7 +117,9 @@ def validate_discovery_output(raw_output: str) -> DiscoveryResult:
             continue
 
         vistos.add(chave)
-        candidatos_unicos.append(candidato)
+        candidatos_unicos.append(
+            candidato.model_copy(update={"generos": _normalizar_generos(candidato.generos)})
+        )
 
     if not candidatos_unicos:
         raise DiscoveryOutputError(

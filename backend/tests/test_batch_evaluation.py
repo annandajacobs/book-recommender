@@ -180,11 +180,17 @@ def test_individual_sem_aprovados_com_alguma_falha_conta_como_falha(modo_individ
 
 
 class FakeQuery:
+    def __init__(self, resultado=None):
+        self.resultado = resultado or []
+
     def filter(self, *args):
         return self
 
+    def order_by(self, *args):
+        return self
+
     def all(self):
-        return []
+        return self.resultado
 
 
 class FakeDb:

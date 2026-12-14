@@ -85,6 +85,7 @@ def validate_book_match(
             melhor = (sim_titulo, sim_autor, resultado)
 
     sim_titulo, sim_autor, resultado = melhor
+    resultado = resultado.model_copy(update={"generos_inferidos": list(candidato.generos)})
 
     if sim_titulo >= TITULO_THRESHOLD_FORTE and sim_autor >= AUTOR_THRESHOLD_FORTE:
         return ValidatedBook(resultado, MatchStatus.VALIDADO)

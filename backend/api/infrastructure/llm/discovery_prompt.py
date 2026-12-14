@@ -1,5 +1,7 @@
 import json
 
+from api.infrastructure.llm.schemas import PerfilLeitor
+
 QUANTIDADE_CANDIDATOS = 10
 
 
@@ -18,7 +20,11 @@ REGRAS:
 
 2. Cada candidato deve conter:
    - "titulo": título da obra;
-   - "autor": autor da obra.
+   - "autor": autor da obra;
+   - "generos": de 1 a 3 gêneros literários da obra, em português,
+     minúsculas, nomes curtos e canônicos (ex.: "fantasia", "ficção
+     científica", "romance", "terror", "suspense", "biografia",
+     "história", "autoajuda", "poesia", "programação").
 
 3. Não repita a mesma obra.
 
@@ -35,10 +41,31 @@ REGRAS:
 7. Priorize obras conhecidas e bem estabelecidas quando isso ajudar a
    reduzir incerteza.
 
-8. Não explique suas escolhas e não adicione informações além de título
-   e autor.
+8. Não explique suas escolhas e não adicione informações além de
+   título, autor e gêneros.
 
-9. Responda SOMENTE com JSON válido.
+9. Mantenha o título como a obra é conhecida. Não traduza títulos por
+   conta própria: um título inventado não será encontrado na validação.
+
+10. Responda SOMENTE com JSON válido.
+
+PERSONALIZAÇÃO (campo opcional "perfil_leitor"):
+
+- O OBJETIVO tem prioridade. O perfil só refina a escolha entre obras
+  que já atendem ao objetivo: nunca sugira uma obra fora do objetivo só
+  porque ela combina com o perfil.
+- "nivel_conhecimento" vale para objetivos de estudo ou aprendizado
+  (iniciante: obras introdutórias; intermediario: obras que aprofundam
+  o básico; avancado: obras técnicas ou aprofundadas). Ignore-o em
+  pedidos de ficção ou de leitura por lazer.
+- "generos_favoritos" (peso de 0 a 1) e "livros_que_gostou" indicam o
+  gosto do leitor: quando o objetivo permitir, prefira obras afins.
+- "livros_que_nao_gostou" indica o que evitar: não sugira obras muito
+  parecidas com elas (mesma série ou mesma proposta).
+- NÃO sugira nenhuma obra que já esteja em "livros_que_gostou",
+  "livros_que_nao_gostou" ou "livros_ja_lidos".
+- "idioma_preferido": entre opções equivalentes, prefira obras com
+  edição nesse idioma.
 
 FORMATO:
 
@@ -46,7 +73,8 @@ FORMATO:
   "candidatos": [
     {
       "titulo": "...",
-      "autor": "..."
+      "autor": "...",
+      "generos": ["..."]
     }
   ]
 }
@@ -55,6 +83,7 @@ FORMATO:
 
 def build_discovery_prompt(
     objetivo_usuario: str,
+    perfil: PerfilLeitor | None = None,
     quantidade_candidatos: int = QUANTIDADE_CANDIDATOS,
 ) -> tuple[str, str]:
     """
@@ -69,6 +98,16 @@ def build_discovery_prompt(
         "objetivo_usuario": objetivo_usuario,
         "quantidade_candidatos": quantidade_candidatos,
     }
+
+    if perfil is not None:
+        # Campos vazios ficam de fora para não poluir o prompt.
+        perfil_dict = {
+            campo: valor
+            for campo, valor in perfil.model_dump().items()
+            if valor not in (None, [], "")
+        }
+        if perfil_dict:
+            payload["perfil_leitor"] = perfil_dict
 
     user_prompt = json.dumps(
         payload,

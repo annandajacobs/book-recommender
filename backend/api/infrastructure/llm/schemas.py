@@ -58,6 +58,29 @@ class DiscoveryCandidate(BaseModel):
 
     titulo: str
     autor: str | None = None
+    generos: list[str] = []
+    """Gêneros segundo o LLM (não confirmados). Servem só como sinal de
+    afinidade no score -- nunca como evidência na avaliação."""
+
+
+class GeneroFavorito(BaseModel):
+    genero: str
+    peso: float
+
+
+class PerfilLeitor(BaseModel):
+    """Contexto do leitor enviado à descoberta para personalizar as sugestões.
+
+    O objetivo continua tendo prioridade; o perfil só refina a escolha.
+    """
+
+    nivel_conhecimento: str | None = None
+    idioma_preferido: str | None = None
+    generos_favoritos: list[GeneroFavorito] = []
+    livros_que_gostou: list[str] = []
+    livros_que_nao_gostou: list[str] = []
+    livros_ja_lidos: list[str] = []
+    """Demais livros do histórico (sem feedback): só para não repetir."""
 
 
 class DiscoveryResult(BaseModel):
