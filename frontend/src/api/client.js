@@ -157,6 +157,11 @@ export const api = {
   updateGoal: (id, payload) =>
     request(`/api/v1/goals/${id}`, { method: "PATCH", body: payload }),
   deleteGoal: (id) => request(`/api/v1/goals/${id}`, { method: "DELETE" }),
+  // Ajustes: refinamentos do objetivo feitos na conversa ("mais curto"...).
+  addRefinement: (goalId, payload) =>
+    request(`/api/v1/goals/${goalId}/ajustes`, { method: "POST", body: payload }),
+  deleteRefinement: (goalId, ajusteId) =>
+    request(`/api/v1/goals/${goalId}/ajustes/${ajusteId}`, { method: "DELETE" }),
 
   listPreferences: () => request("/api/v1/preferences/"),
   createPreference: (payload) =>
@@ -166,8 +171,13 @@ export const api = {
   deletePreference: (id) =>
     request(`/api/v1/preferences/${id}`, { method: "DELETE" }),
 
-  interpretIntent: (texto, modo) =>
-    request("/api/v1/intent/interpret", { method: "POST", body: { texto, modo } }),
+  // Com goalId (conversa em andamento), o agente decide se o texto é um
+  // ajuste desse objetivo (tipo "ajuste") ou um pedido novo.
+  interpretIntent: (texto, modo, goalId) =>
+    request("/api/v1/intent/interpret", {
+      method: "POST",
+      body: { texto, modo, goal_id: goalId ?? null },
+    }),
 
   streamRecommendations,
   // POST: cada chamada gera e salva uma nova rodada de recomendações.

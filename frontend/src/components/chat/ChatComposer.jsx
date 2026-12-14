@@ -16,11 +16,14 @@ export default function ChatComposer({
   submitting,
   disabled,
   quickActions,
+  hasGoal = false,
 }) {
-    const placeholder =
+  const placeholder =
     mode === "genero"
       ? "Ex.: amo ficção científica e fantasia, mas não curto romance"
-      : "Descreva com suas palavras o que você quer ler agora…";
+      : hasGoal
+        ? "Ajuste o pedido (\"mais curto\", \"sem ser desse autor\") ou conte outra coisa…"
+        : "Descreva com suas palavras o que você quer ler agora…";
 
   return (
     <div className="chat-composer">

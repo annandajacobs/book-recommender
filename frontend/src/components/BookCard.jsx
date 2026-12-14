@@ -78,6 +78,7 @@ export default function BookCard({ book, onAddToHistory, onFeedback }) {
               {c}
             </span>
           ))}
+          {book.paginas && <span className="book-rating">{book.paginas} páginas</span>}
           {book.average_rating != null && (
             <span className="book-rating">
               ★ {book.average_rating.toFixed(1)}

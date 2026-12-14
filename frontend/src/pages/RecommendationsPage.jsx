@@ -160,7 +160,7 @@ export default function RecommendationsPage() {
       push({
         role: "system",
         kind: "text",
-        text: "Quer manter esse objetivo ou me contar outra coisa? Quando estiver pronto, toque em \"Buscar de novo\" ou digite um novo objetivo.",
+        text: "Quer manter esse objetivo ou me contar outra coisa? Toque em \"Buscar de novo\", ajuste o pedido (\"mais curto\", \"sem ser desse autor\") ou digite um novo objetivo.",
       });
 
       setMode("objetivo");
@@ -174,46 +174,100 @@ export default function RecommendationsPage() {
     setSubmitting(true);
     const typingId = push({ role: "system", kind: "typing", label: "Interpretando seu pedido…" });
     try {
-      const intent = await api.interpretIntent(texto, "objetivo");
-
-      const objetivo = (intent.objetivo || texto).trim();
-      // Prioridade: nível escolhido manualmente > inferido do texto > padrão
-      const nivelFinal = nivel ?? intent.nivel_conhecimento ?? "iniciante";
-      const nivelInferido = !nivel && !!intent.nivel_conhecimento;
-
-      const toDeactivate = goals.filter((g) => g.ativo);
-      for (const g of toDeactivate) {
-        await api.updateGoal(g.id, { ativo: false });
-      }
-      const newGoal = await api.createGoal({
-        objetivo,
-        nivel_conhecimento: nivelFinal,
-      });
-      setGoals((prev) => [...prev.map((g) => ({ ...g, ativo: false })), newGoal]);
-      setGoalId(newGoal.id);
+      // Com um objetivo em andamento, o agente decide se a mensagem o ajusta
+      // ou se é um pedido novo.
+      const intent = await api.interpretIntent(texto, "objetivo", goalId);
       setText("");
 
-      resolve(typingId, {
-        role: "system",
-        kind: "text",
-        text:
-          `Anotado — "${objetivo}" (nível ${NIVEL_LABELS[nivelFinal]}` +
-          `${nivelInferido ? ", pelo que você contou" : ""}).`,
-      });
-
-      await runRecommendations(newGoal.id);
-
-      if (step === "ask_goal" && prefs.length === 0) {
-        push({
-          role: "system",
-          kind: "text",
-          text: "Se quiser, me conta um gênero que você curte — é opcional, só ajuda a refinar.",
-        });
-        setMode("genero");
+      if (intent.tipo === "ajuste" && goalId && intent.ajuste) {
+        await applyRefinement(typingId, goalId, texto, intent.ajuste);
+      } else {
+        await startGoal(typingId, (intent.objetivo || texto).trim(), intent.nivel_conhecimento);
       }
-      setStep("ready");
     } catch (err) {
       resolve(typingId, { role: "system", kind: "error", text: err.message });
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function applyRefinement(messageId, gid, texto, ajusteTexto) {
+    const ajuste = await api.addRefinement(gid, { texto_original: texto, ajuste: ajusteTexto });
+    setGoals((prev) =>
+      prev.map((g) => (g.id === gid ? { ...g, ajustes: [...(g.ajustes ?? []), ajuste] } : g))
+    );
+    resolve(messageId, {
+      role: "system",
+      kind: "refinement",
+      payload: { goalId: gid, ajuste, texto, desfeito: false },
+    });
+    await runRecommendations(gid);
+    setStep("ready");
+  }
+
+  async function startGoal(messageId, objetivo, nivelDoTexto) {
+    // Prioridade: nível escolhido manualmente > inferido do texto > padrão
+    const nivelFinal = nivel ?? nivelDoTexto ?? "iniciante";
+    const nivelInferido = !nivel && !!nivelDoTexto;
+
+    const toDeactivate = goals.filter((g) => g.ativo);
+    for (const g of toDeactivate) {
+      await api.updateGoal(g.id, { ativo: false });
+    }
+    const newGoal = await api.createGoal({
+      objetivo: objetivo.slice(0, 255),
+      nivel_conhecimento: nivelFinal,
+    });
+    setGoals((prev) => [...prev.map((g) => ({ ...g, ativo: false })), newGoal]);
+    setGoalId(newGoal.id);
+
+    resolve(messageId, {
+      role: "system",
+      kind: "text",
+      text:
+        `Anotado — "${newGoal.objetivo}" (nível ${NIVEL_LABELS[nivelFinal]}` +
+        `${nivelInferido ? ", pelo que você contou" : ""}).`,
+    });
+
+    await runRecommendations(newGoal.id);
+
+    if (step === "ask_goal" && prefs.length === 0) {
+      push({
+        role: "system",
+        kind: "text",
+        text: "Se quiser, me conta um gênero que você curte — é opcional, só ajuda a refinar.",
+      });
+      setMode("genero");
+    }
+    setStep("ready");
+  }
+
+  // O agente entendeu como ajuste, mas era um pedido novo: desfaz o ajuste e
+  // cria o objetivo com o texto como foi digitado.
+  async function handleUndoRefinement(msg) {
+    const { goalId: gid, ajuste, texto } = msg.payload;
+    setSubmitting(true);
+    try {
+      await api.deleteRefinement(gid, ajuste.id);
+      setGoals((prev) =>
+        prev.map((g) =>
+          g.id === gid ? { ...g, ajustes: (g.ajustes ?? []).filter((a) => a.id !== ajuste.id) } : g
+        )
+      );
+      resolve(msg.id, { payload: { ...msg.payload, desfeito: true } });
+
+      const typingId = push({ role: "system", kind: "typing", label: "Criando um novo pedido…" });
+      try {
+        await startGoal(typingId, texto, null);
+      } catch (err) {
+        resolve(typingId, { role: "system", kind: "error", text: err.message });
+      }
+    } catch (err) {
+      push({
+        role: "system",
+        kind: "error",
+        text: `Não consegui desfazer o ajuste: ${err.message}`,
+      });
     } finally {
       setSubmitting(false);
     }
@@ -357,6 +411,11 @@ export default function RecommendationsPage() {
                     <span>{goal.objetivo}</span>
                     <span className="level">{goal.nivel_conhecimento}</span>
                   </span>
+                  {(goal.ajustes ?? []).map((a) => (
+                    <span className="goal-chip" key={`ajuste-${a.id}`} title={a.texto_original}>
+                      ✎ {a.ajuste}
+                    </span>
+                  ))}
                   {p.map((pref) => (
                     <span className="goal-chip" key={pref.id}>
                       {pref.genero}
@@ -364,6 +423,33 @@ export default function RecommendationsPage() {
                   ))}
                 </div>
               </SystemContent>
+            );
+          }
+          if (msg.kind === "refinement") {
+            const { ajuste, desfeito } = msg.payload;
+            return (
+              <SystemBubble key={msg.id}>
+                {desfeito ? (
+                  <span>Ok, desconsiderei o ajuste “{ajuste.ajuste}”.</span>
+                ) : (
+                  <>
+                    <span>
+                      Entendi como um ajuste ao pedido atual: “{ajuste.ajuste}”. Vou buscar de
+                      novo considerando isso.
+                    </span>
+                    <div className="composer-actions">
+                      <button
+                        type="button"
+                        className="chip-action"
+                        onClick={() => handleUndoRefinement(msg)}
+                        disabled={submitting}
+                      >
+                        Não, é um pedido novo
+                      </button>
+                    </div>
+                  </>
+                )}
+              </SystemBubble>
             );
           }
           if (msg.kind === "books") {
@@ -379,6 +465,11 @@ export default function RecommendationsPage() {
                       }
                     />
                     {pipelineNote(result)}
+                  </div>
+                )}
+                {result.ajustes?.length > 0 && (
+                  <div className="pipeline-note">
+                    Considerando seus ajustes: {result.ajustes.join("; ")}.
                   </div>
                 )}
                 {result.recomendacoes.length === 0 ? (
@@ -418,6 +509,7 @@ export default function RecommendationsPage() {
         submitting={submitting}
         disabled={step === "loading"}
         quickActions={quickActions}
+        hasGoal={!!goalId}
       />
     </div>
   );
