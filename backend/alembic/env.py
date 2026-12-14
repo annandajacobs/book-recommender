@@ -2,6 +2,7 @@ from logging.config import fileConfig
 
 from sqlalchemy import engine_from_config, pool
 
+import api.models  # noqa: F401  (registra os modelos no metadata para o autogenerate)
 from alembic import context
 from api.core.config import settings
 from api.database.base import Base
