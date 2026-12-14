@@ -74,7 +74,9 @@ API disponível em `http://localhost:8000` (docs interativos em
 Ver `backend/.env.example` para a lista completa. Em linhas gerais, espere
 precisar configurar:
 - Conexão com o banco de dados
-- Chave de API do provedor de LLM usado na descoberta
+- LLM: por padrão o Gemini (`LLM_PROVIDER=gemini`, `GEMINI_API_KEY`,
+  `GEMINI_MODEL`); para rodar com modelo local, `LLM_PROVIDER=ollama` +
+  `OLLAMA_BASE_URL`/`OLLAMA_MODEL` e `LLM_AVALIACAO_EM_LOTE=false`
 - Chave de API do Google Books (se exigida pelo endpoint usado)
 - Segredo/algoritmo de JWT para autenticação
 
@@ -158,27 +160,25 @@ boas (relevância de conteúdo) é o Grupo 2, ainda não implementado; o que
 temos hoje mede comportamento do pipeline (falha, completa, é rápido?),
 não qualidade editorial.
 
-### Limitação de hardware e modelo
+### Modelo de linguagem
 
-Este projeto roda o LLM localmente via Ollama, em hardware de
-desenvolvimento pessoal (sem GPU dedicada/servidor de inferência). Por
-isso, o modelo usado é intencionalmente pequeno — `llama3.2:3b` — em vez
-de um modelo maior que teria mais capacidade de seguir instruções e
-avaliar candidatos com mais consistência.
+O LLM padrão é o Gemini (`gemini-3.5-flash-lite`, via API do Google), com
+saída estruturada (schema Pydantic) e avaliação dos candidatos **em lote**
+— uma única chamada para todos, em vez de uma por candidato.
 
-Isso tem uma consequência direta e esperada nos números abaixo: **modelo
-menor = mais falhas de reranking, mais fallback pra score determinístico,
-e mais recomendações com status "incerto"**. As taxas de fallback e de
-incertos medidas aqui não devem ser lidas como "o pipeline tem um bug" —
-são, em boa parte, o custo de rodar um modelo de 3B parâmetros em vez de
-um modelo maior. Se o projeto puder rodar contra um modelo maior (local
-com mais recursos, ou via API de um provedor), espera-se que essas taxas
-melhorem sem precisar mudar nada na lógica do `RecommendationService`.
+O projeto também roda com um modelo local via Ollama (`LLM_PROVIDER=ollama`).
+A medição abaixo foi feita nesse modo, com `llama3.2:3b` em hardware sem
+GPU dedicada: modelo menor = mais falhas de reranking, mais fallback pra
+score determinístico e mais recomendações com status "incerto". Com modelos
+pequenos, use `LLM_AVALIACAO_EM_LOTE=false` (uma chamada por candidato),
+que eles seguem com mais consistência.
 
 ### Última medição
 
 [evals/results/group1_2026-09-10.md](evals/results/group1_2026-09-10.md)
 — commit `727a19e`, modelo `llama3.2:3b`, **n=1 execução por objetivo**.
+
+É a linha de base do modelo local; ainda não há medição com o Gemini.
 
 ⚠️ Amostra pequena: rode com `--runs 5` ou mais antes de usar esses
 números pra qualquer decisão — o LLM não é determinístico, e n=1 por

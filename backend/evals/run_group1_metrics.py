@@ -51,16 +51,11 @@ NOTA sobre a métrica "% de livros válidos":
     possa capturar).
 
 NOTA sobre custo/tokens:
-    `LlmClient.chat_json()` (api.infrastructure.llm.client) hoje só
-    retorna `data["message"]["content"]` e descarta o resto da resposta
-    do Ollama — mas o Ollama normalmente devolve `prompt_eval_count` e
-    `eval_count` no JSON completo. Para medir custo de verdade seria
-    necessário instrumentar o client para capturar e expor esses campos
-    (ex.: um atributo tipo `self.last_usage` setado a cada chamada, ou
-    o método retornando uma tupla (texto, usage)). Não fiz essa mudança
-    aqui por não ser um script de teste o lugar de alterar código de
-    produção sem combinar — o campo de custo fica "n/d" até isso ser
-    decidido e implementado.
+    O cliente de LLM (api.infrastructure.llm.client) acumula os tokens de
+    entrada e saída de cada instância em `llm.uso`; o script lê esse total
+    ao fim de cada execução. O custo em US$ só é calculado se você informar
+    o preço do modelo (por 1M de tokens) em --preco-entrada/--preco-saida,
+    conforme a tabela vigente do provedor -- o script não fixa preços.
 """
 
 from __future__ import annotations
@@ -75,6 +70,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from api.core.config import settings
 from api.database.session import SessionLocal
 from api.infrastructure.google_books.book_validator import MatchStatus
 from api.models.user import User
@@ -142,6 +138,7 @@ class Report:
     timestamp: str
     commit: str
     runs_por_objetivo: int
+    llm: str
     resultados: list[RunResult] = field(default_factory=list)
 
     def to_markdown(self) -> str:
@@ -151,6 +148,8 @@ class Report:
         completudes = [r.completude for r in ok if r.completude is not None]
         tempos = [r.tempo_total_ms for r in ok]
         custos = [r.custo_usd for r in ok if r.custo_usd is not None]
+        tokens_entrada = [r.tokens_entrada for r in ok if r.tokens_entrada is not None]
+        tokens_saida = [r.tokens_saida for r in ok if r.tokens_saida is not None]
         taxa_fallback = sum(1 for r in ok if r.fallback_usado) / len(ok) if ok else None
         taxa_legado = (
             sum(1 for r in ok if r.pipeline == "legado") / len(ok) if ok else None
@@ -170,6 +169,9 @@ class Report:
         def fmt_usd(v: float | None) -> str:
             return f"US$ {v:.4f}" if v is not None else "n/d"
 
+        def fmt_media(data: list[int]) -> str:
+            return f"{statistics.mean(data):.0f}" if data else "n/d"
+
         def pctl(data: list[float], p: float) -> float | None:
             if not data:
                 return None
@@ -182,6 +184,7 @@ class Report:
             "",
             f"- **Data:** {self.timestamp}",
             f"- **Commit:** `{self.commit}`",
+            f"- **LLM:** {self.llm}",
             f"- **Execuções por objetivo:** {self.runs_por_objetivo}",
             f"- **Objetivos testados:** {len(OBJETIVOS_EXEMPLO)}",
             f"- **Execuções com erro:** {len(erros)} / {len(self.resultados)}",
@@ -198,8 +201,10 @@ class Report:
             f"{fmt_pct(taxa_incertas)} ({total_incertas}/{total_recomendacoes}) |",
             f"| Tempo total — p50 | {fmt_ms(pctl(tempos, 0.5))} |",
             f"| Tempo total — p95 | {fmt_ms(pctl(tempos, 0.95))} |",
+            f"| Tokens médios por execução (entrada / saída) | "
+            f"{fmt_media(tokens_entrada)} / {fmt_media(tokens_saida)} |",
             f"| Custo médio por recomendação | "
-            f"{fmt_usd(statistics.mean(custos)) if custos else 'n/d (tokens não instrumentados)'} |",
+            f"{fmt_usd(statistics.mean(custos)) if custos else 'n/d (preço não informado)'} |",
             "",
             "## Por objetivo",
             "",
@@ -223,7 +228,7 @@ class Report:
             "_Gerado por `evals/run_group1_metrics.py`. 'Completude' mede quantas",
             "das vagas de recomendação foram preenchidas, não a taxa de aprovação",
             "de candidatos internos (essa contagem não é exposta pelo service hoje).",
-            "Custo fica 'n/d' até o LlmClient expor uso de tokens. Não substitui uma",
+            "Custo fica 'n/d' se o preço do modelo não for informado. Não substitui uma",
             "medição real, que deve ser rodada e versionada aqui sempre que o",
             "pipeline (prompt, filtros, ranking) mudar de forma relevante._",
         ]
@@ -295,6 +300,8 @@ def run_one(objetivo_dict: dict) -> RunResult:
             fallback_usado=resultado.fallback_usado,
             pipeline=resultado.pipeline,
             tempo_total_ms=tempo_total_ms,
+            tokens_entrada=service.llm.uso.entrada,
+            tokens_saida=service.llm.uso.saida,
         )
     except Exception as exc:
         tempo_total_ms = (time.perf_counter() - t0) * 1000
@@ -340,7 +347,23 @@ def main() -> None:
             "banco de teste/eval, não para produção."
         ),
     )
+    parser.add_argument(
+        "--preco-entrada",
+        type=float,
+        default=None,
+        help="preço em US$ por 1M de tokens de entrada (para calcular custo)",
+    )
+    parser.add_argument(
+        "--preco-saida",
+        type=float,
+        default=None,
+        help="preço em US$ por 1M de tokens de saída (para calcular custo)",
+    )
     args = parser.parse_args()
+
+    global PRECO_USD_POR_1M_TOKENS_ENTRADA, PRECO_USD_POR_1M_TOKENS_SAIDA
+    PRECO_USD_POR_1M_TOKENS_ENTRADA = args.preco_entrada
+    PRECO_USD_POR_1M_TOKENS_SAIDA = args.preco_saida
 
     if not args.confirma_banco:
         print(
@@ -353,7 +376,16 @@ def main() -> None:
         raise SystemExit(1)
 
     timestamp = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
-    report = Report(timestamp=timestamp, commit=get_commit_hash(), runs_por_objetivo=args.runs)
+    modelo = (
+        settings.gemini_model if settings.llm_provider == "gemini" else settings.ollama_model
+    )
+    lote = "em lote" if settings.llm_avaliacao_em_lote else "individual"
+    report = Report(
+        timestamp=timestamp,
+        commit=get_commit_hash(),
+        runs_por_objetivo=args.runs,
+        llm=f"{settings.llm_provider} / `{modelo}` (avaliação {lote})",
+    )
 
     for objetivo in OBJETIVOS_EXEMPLO:
         for _ in range(args.runs):

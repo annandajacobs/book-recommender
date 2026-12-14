@@ -18,7 +18,7 @@ def score_candidate(
 ) -> tuple[float, str]:
     """
     Calcula um score determinístico e uma explicação curta.
-    Não usa LLM -- é a base objetiva que o Qwen recebe para ancorar seu
+    Não usa LLM -- é a base objetiva que o LLM recebe para ancorar seu
     julgamento, em vez de avaliar do zero.
     """
     score = 1.0
