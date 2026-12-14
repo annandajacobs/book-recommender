@@ -2,12 +2,9 @@ import json
 
 from api.infrastructure.llm.schemas import RankingCandidate
 
-SYSTEM_PROMPT_SINGLE = """
-Você é um sistema de avaliação de recomendação de livros.
-
-Sua tarefa é decidir se UM ÚNICO livro candidato atende ao objetivo
-do usuário. Registre a decisão no campo "atende_objetivo" (true/false).
-
+# Critérios de julgamento compartilhados pelos modos individual e em lote,
+# para que os dois decidam "atende_objetivo" da mesma forma.
+REGRAS_AVALIACAO = """
 O candidato já foi CONFIRMADO no Google Books -- título, autor,
 descrição e categorias vieram de um registro real, não de memória.
 O campo "status_validacao" indica quão forte foi essa confirmação:
@@ -42,13 +39,53 @@ REGRAS OBRIGATÓRIAS:
 6. A justificativa deve ser curta, objetiva, no idioma indicado em
    "idioma_resposta", e citar apenas evidências presentes nos dados
    fornecidos.
+"""
 
+
+SYSTEM_PROMPT_SINGLE = f"""
+Você é um sistema de avaliação de recomendação de livros.
+
+Sua tarefa é decidir se UM ÚNICO livro candidato atende ao objetivo
+do usuário. Registre a decisão no campo "atende_objetivo" (true/false).
+{REGRAS_AVALIACAO}
 7. Responda SOMENTE com JSON válido, neste formato exato:
 
-{
+{{
   "atende_objetivo": true,
   "justificativa": "..."
-}
+}}
+
+Nenhum texto antes ou depois do JSON.
+"""
+
+
+SYSTEM_PROMPT_LOTE = f"""
+Você é um sistema de avaliação de recomendação de livros.
+
+Você recebe uma LISTA de livros candidatos e deve decidir, para CADA
+um deles, de forma independente, se ele atende ao objetivo do usuário.
+Registre cada decisão no campo "atende_objetivo" (true/false).
+
+Cada candidato da lista segue as regras abaixo.
+{REGRAS_AVALIACAO}
+7. Avalie TODOS os candidatos recebidos, exatamente uma vez cada, usando
+   o "id" do candidato sem alterá-lo. Não inclua livros que não estão
+   na lista.
+
+8. Avalie cada candidato por si só: não deixe de aprovar um livro só
+   porque outro da lista também atende.
+
+9. Responda SOMENTE com JSON válido, neste formato exato:
+
+{{
+  "avaliacoes": [
+    {{
+      "id": "...",
+      "atende_objetivo": true,
+      "justificativa": "..."
+    }}
+  ]
+}}
 
 Nenhum texto antes ou depois do JSON.
 """
@@ -76,3 +113,28 @@ def build_single_candidate_prompt(
     )
 
     return SYSTEM_PROMPT_SINGLE, user_prompt
+
+
+def build_batch_evaluation_prompt(
+    objetivo_usuario: str,
+    idioma_resposta: str,
+    candidatos: list[RankingCandidate],
+) -> tuple[str, str]:
+    """
+    Retorna (system_prompt, user_prompt) para avaliar TODOS os candidatos
+    numa única chamada.
+    """
+
+    payload = {
+        "objetivo_usuario": objetivo_usuario,
+        "idioma_resposta": idioma_resposta,
+        "candidatos": [candidato.model_dump() for candidato in candidatos],
+    }
+
+    user_prompt = json.dumps(
+        payload,
+        ensure_ascii=False,
+        indent=2,
+    )
+
+    return SYSTEM_PROMPT_LOTE, user_prompt

@@ -4,6 +4,7 @@ from difflib import SequenceMatcher
 import httpx
 from sqlalchemy.orm import Session
 
+from api.core.config import settings
 from api.domain.scoring import score_candidate
 from api.filters.candidate_filter import filter_candidates
 from api.infrastructure.google_books.book_validator import (
@@ -14,7 +15,7 @@ from api.infrastructure.google_books.book_validator import (
 from api.infrastructure.google_books.client import GoogleBooksClient
 from api.infrastructure.google_books.query_builder import build_query_from_goal
 from api.infrastructure.google_books.schemas import BookCandidate
-from api.infrastructure.llm.client import LlmClient
+from api.infrastructure.llm.client import LlmClient, LlmError, create_llm_client
 from api.infrastructure.llm.discovery_prompt import build_discovery_prompt
 from api.infrastructure.llm.keyword_prompt import build_keyword_extraction_prompt
 from api.infrastructure.llm.keyword_validator import (
@@ -24,11 +25,22 @@ from api.infrastructure.llm.keyword_validator import (
 from api.infrastructure.llm.output_validator import (
     DiscoveryOutputError,
     LlmOutputError,
+    validate_batch_evaluation_output,
     validate_discovery_output,
     validate_single_candidate_output,
 )
-from api.infrastructure.llm.prompts import build_single_candidate_prompt
-from api.infrastructure.llm.schemas import DiscoveryResult, RankingCandidate
+from api.infrastructure.llm.prompts import (
+    build_batch_evaluation_prompt,
+    build_single_candidate_prompt,
+)
+from api.infrastructure.llm.schemas import (
+    AvaliacaoCandidato,
+    AvaliacaoLoteResult,
+    DiscoveryResult,
+    KeywordExtractionResult,
+    RankingCandidate,
+    SingleCandidateResult,
+)
 from api.models.reading_history import ReadingHistory
 from api.models.user import User
 from api.models.user_goal import UserGoal
@@ -50,10 +62,15 @@ class NoBooksFoundError(Exception):
 
 
 class RecommendationService:
-    def __init__(self, db: Session):
+    def __init__(
+        self,
+        db: Session,
+        llm: LlmClient | None = None,
+        google_books: GoogleBooksClient | None = None,
+    ):
         self.db = db
-        self.google_books = GoogleBooksClient()
-        self.llm = LlmClient()
+        self.google_books = google_books or GoogleBooksClient()
+        self.llm = llm or create_llm_client()
 
     def recommend(
         self,
@@ -75,7 +92,7 @@ class RecommendationService:
 
         try:
             candidatos_validados = self._descobrir_e_validar(goal.objetivo)
-        except (DiscoveryOutputError, httpx.HTTPError) as exc:
+        except (DiscoveryOutputError, LlmError, httpx.HTTPError) as exc:
             logger.warning(
                 "Etapa de descoberta falhou. Caindo para pipeline legado: %s",
                 exc,
@@ -149,7 +166,7 @@ class RecommendationService:
                 candidatos_por_id=candidatos_por_id,
             )
             fallback_usado = False
-        except (LlmOutputError, httpx.HTTPError) as exc:
+        except (LlmOutputError, LlmError) as exc:
             logger.warning(
                 "Reranking falhou. Usando fallback por score: %s",
                 exc,
@@ -172,12 +189,12 @@ class RecommendationService:
         2. Confirma cada candidato no Google Books (em paralelo).
         3. Descarta o que não bateu; mantém 'validado' e 'incerto'.
 
-        Levanta DiscoveryOutputError/httpx.HTTPError se a chamada ao
+        Levanta DiscoveryOutputError/LlmError se a chamada ao
         LLM falhar -- quem chama decide cair no pipeline legado.
         """
         system_prompt, user_prompt = build_discovery_prompt(objetivo)
 
-        raw_output = self.llm.chat_json(system_prompt, user_prompt)
+        raw_output = self.llm.chat_json(system_prompt, user_prompt, schema=DiscoveryResult)
 
         descoberta: DiscoveryResult = validate_discovery_output(raw_output)
 
@@ -227,11 +244,28 @@ class RecommendationService:
         candidatos_por_id: dict[str, BookCandidate],
     ) -> list[RecommendedBook]:
         """
-        Avalia cada candidato numa chamada SEPARADA ao LLM (uma decisão
-        booleana por vez), em vez de pedir N decisões independentes numa
-        única resposta -- modelos pequenos (ex.: llama3.2:3b) seguem essa
-        divisão com muito mais consistência.
+        Pede ao LLM uma decisão booleana (atende_objetivo) por candidato e
+        aceita, na ordem do score, os que atendem -- até RECOMENDACOES_FINAIS.
+
+        Dois modos (LLM_AVALIACAO_EM_LOTE):
+        - em lote (padrão): uma única chamada avalia todos os candidatos;
+          rápido e barato com modelos como o Gemini. Se essa chamada
+          falhar, levanta LlmOutputError/LlmError e quem chama usa o
+          fallback por score.
+        - individual: uma chamada por candidato, parando ao completar a
+          lista -- modelos locais pequenos (ex.: llama3.2:3b) seguem essa
+          divisão com muito mais consistência. Falha em um candidato
+          conta como "não atende".
         """
+
+        if settings.llm_avaliacao_em_lote:
+            decisoes = self._avaliar_em_lote(goal, idioma_resposta, ranking_candidates)
+            avaliacoes = ((c, decisoes.get(c.id)) for c in ranking_candidates)
+        else:
+            # Gerador: cada candidato só é avaliado se ainda faltar vaga.
+            avaliacoes = (
+                (c, self._avaliar_um(goal, idioma_resposta, c)) for c in ranking_candidates
+            )
 
         scores_por_id = {
             candidate.id: candidate.score_deterministico for candidate in ranking_candidates
@@ -242,28 +276,8 @@ class RecommendationService:
 
         aceitos: list[tuple[RankingCandidate, str]] = []
 
-        for candidate in ranking_candidates:
-            if len(aceitos) >= RECOMENDACOES_FINAIS:
-                break
-
-            system_prompt, user_prompt = build_single_candidate_prompt(
-                objetivo_usuario=goal.objetivo,
-                idioma_resposta=idioma_resposta,
-                candidato=candidate,
-            )
-
-            try:
-                raw_output = self.llm.chat_json(system_prompt, user_prompt)
-                resultado = validate_single_candidate_output(raw_output)
-            except (LlmOutputError, httpx.HTTPError) as exc:
-                logger.warning(
-                    "Avaliação individual falhou para '%s': %s. Tratando como não atende.",
-                    candidate.titulo,
-                    exc,
-                )
-                continue
-
-            if not resultado.atende_objetivo:
+        for candidate, decisao in avaliacoes:
+            if decisao is None or not decisao.atende_objetivo:
                 continue
 
             if any(
@@ -276,7 +290,12 @@ class RecommendationService:
                 )
                 continue
 
-            aceitos.append((candidate, resultado.justificativa))
+            aceitos.append((candidate, decisao.justificativa))
+
+            # Para logo após completar: no modo individual, seguir o loop
+            # dispararia mais uma chamada ao LLM à toa.
+            if len(aceitos) >= RECOMENDACOES_FINAIS:
+                break
 
         if not aceitos:
             raise LlmOutputError(
@@ -284,7 +303,7 @@ class RecommendationService:
             )
 
         logger.info(
-            "%d candidatos com atende_objetivo=True (avaliação individual): %s",
+            "%d candidatos com atende_objetivo=True: %s",
             len(aceitos),
             [f"{c.titulo} — {c.autor}" for c, _ in aceitos],
         )
@@ -305,6 +324,46 @@ class RecommendationService:
             )
             for posicao, (candidate, justificativa) in enumerate(aceitos, start=1)
         ]
+
+    def _avaliar_em_lote(
+        self,
+        goal: UserGoal,
+        idioma_resposta: str,
+        ranking_candidates: list[RankingCandidate],
+    ) -> dict[str, AvaliacaoCandidato]:
+        system_prompt, user_prompt = build_batch_evaluation_prompt(
+            objetivo_usuario=goal.objetivo,
+            idioma_resposta=idioma_resposta,
+            candidatos=ranking_candidates,
+        )
+        raw_output = self.llm.chat_json(
+            system_prompt, user_prompt, schema=AvaliacaoLoteResult
+        )
+        return validate_batch_evaluation_output(raw_output, ranking_candidates)
+
+    def _avaliar_um(
+        self,
+        goal: UserGoal,
+        idioma_resposta: str,
+        candidate: RankingCandidate,
+    ) -> SingleCandidateResult | None:
+        system_prompt, user_prompt = build_single_candidate_prompt(
+            objetivo_usuario=goal.objetivo,
+            idioma_resposta=idioma_resposta,
+            candidato=candidate,
+        )
+        try:
+            raw_output = self.llm.chat_json(
+                system_prompt, user_prompt, schema=SingleCandidateResult
+            )
+            return validate_single_candidate_output(raw_output)
+        except (LlmOutputError, LlmError) as exc:
+            logger.warning(
+                "Avaliação individual falhou para '%s': %s. Tratando como não atende.",
+                candidate.titulo,
+                exc,
+            )
+            return None
 
     @staticmethod
     def _titulos_parecidos(a: str, b: str) -> bool:
@@ -414,7 +473,7 @@ class RecommendationService:
                 candidatos_por_id=candidatos_por_id,
             )
             fallback_usado = False
-        except (LlmOutputError, httpx.HTTPError) as exc:
+        except (LlmOutputError, LlmError) as exc:
             logger.warning("[legado] LLM falhou. Usando fallback determinístico: %s", exc)
             resultado_final = self._fallback_por_score(top_candidatos)
             fallback_usado = True
@@ -430,7 +489,9 @@ class RecommendationService:
         try:
             system_prompt, user_prompt = build_keyword_extraction_prompt(objetivo)
 
-            raw_output = self.llm.chat_json(system_prompt, user_prompt)
+            raw_output = self.llm.chat_json(
+                system_prompt, user_prompt, schema=KeywordExtractionResult
+            )
 
             resultado = validate_keyword_output(raw_output)
 
@@ -448,6 +509,6 @@ class RecommendationService:
 
             return termos
 
-        except (KeywordExtractionError, httpx.HTTPError) as exc:
+        except (KeywordExtractionError, LlmError) as exc:
             logger.warning("[legado] Extração de palavras-chave falhou: %s", exc)
             return objetivo

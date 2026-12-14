@@ -1,9 +1,7 @@
 import logging
 import re
 
-import httpx
-
-from api.infrastructure.llm.client import LlmClient
+from api.infrastructure.llm.client import LlmClient, LlmError, create_llm_client
 from api.infrastructure.llm.intent_prompt import (
     build_genre_intent_prompt,
     build_goal_intent_prompt,
@@ -17,6 +15,7 @@ from api.infrastructure.llm.intent_validator import (
     validate_genre_intent_output,
     validate_goal_intent_output,
 )
+from api.infrastructure.llm.schemas import GenreIntentResult, GoalIntentResult
 from api.models.user_goal import NivelConhecimento
 from api.schemas.intent import GeneroInferido, IntentModo, IntentOut
 
@@ -39,7 +38,7 @@ class IntentService:
     """
 
     def __init__(self, llm: LlmClient | None = None):
-        self.llm = llm or LlmClient()
+        self.llm = llm or create_llm_client()
 
     def interpretar(self, texto: str, modo: IntentModo) -> IntentOut:
         if modo == IntentModo.OBJETIVO:
@@ -49,9 +48,9 @@ class IntentService:
     def _interpretar_objetivo(self, texto: str) -> IntentOut:
         try:
             system_prompt, user_prompt = build_goal_intent_prompt(texto)
-            raw_output = self.llm.chat_json(system_prompt, user_prompt)
+            raw_output = self.llm.chat_json(system_prompt, user_prompt, schema=GoalIntentResult)
             resultado = validate_goal_intent_output(raw_output)
-        except (IntentOutputError, httpx.HTTPError) as exc:
+        except (IntentOutputError, LlmError) as exc:
             logger.warning("Interpretação de objetivo falhou. Usando texto literal: %s", exc)
             return IntentOut(
                 modo=IntentModo.OBJETIVO,
@@ -75,9 +74,9 @@ class IntentService:
     def _interpretar_genero(self, texto: str) -> IntentOut:
         try:
             system_prompt, user_prompt = build_genre_intent_prompt(texto)
-            raw_output = self.llm.chat_json(system_prompt, user_prompt)
+            raw_output = self.llm.chat_json(system_prompt, user_prompt, schema=GenreIntentResult)
             resultado = validate_genre_intent_output(raw_output)
-        except (IntentOutputError, httpx.HTTPError) as exc:
+        except (IntentOutputError, LlmError) as exc:
             logger.warning("Interpretação de gêneros falhou. Usando texto literal: %s", exc)
             return IntentOut(
                 modo=IntentModo.GENERO,

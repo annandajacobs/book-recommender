@@ -1,13 +1,17 @@
 import json
+import logging
 
 from pydantic import ValidationError
 
 from api.infrastructure.llm.schemas import (
+    AvaliacaoCandidato,
+    AvaliacaoLoteResult,
     DiscoveryResult,
     RankingCandidate,
-    RankingResult,
     SingleCandidateResult,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class LlmOutputError(Exception):
@@ -18,46 +22,44 @@ class DiscoveryOutputError(Exception):
     """Levantada quando a saída da etapa de descoberta é inválida ou vazia."""
 
 
-def validate_ranking_output(raw_output: str, candidatos: list[RankingCandidate]) -> RankingResult:
+def validate_batch_evaluation_output(
+    raw_output: str,
+    candidatos: list[RankingCandidate],
+) -> dict[str, AvaliacaoCandidato]:
     """
-    Garante duas coisas antes de deixar a resposta do LLM seguir adiante:
-    1. É um JSON válido no schema esperado (RankingResult).
-    2. Todo 'id' citado existe de fato na lista de candidatos original --
-       nunca aceitar um livro que o LLM "lembrou" e não veio da API.
+    Valida a avaliação em lote e devolve as decisões indexadas por id.
 
-    Levanta LlmOutputError se qualquer verificação falhar. Quem chama esta
-    função deve decidir o que fazer (retry, ou cair no fallback determinístico).
+    - JSON inválido ou fora do schema -> LlmOutputError (quem chama cai
+      no fallback por score).
+    - 'id' que não estava entre os candidatos é IGNORADO (e logado): nunca
+      aceitamos um livro que o LLM "lembrou" e não veio do Google Books,
+      mas um id inventado não invalida as decisões corretas.
+    - Candidato sem decisão é tratado por quem chama como "não atende".
+    - Se o mesmo id vier repetido, vale a primeira decisão.
     """
     try:
         data = json.loads(raw_output)
     except json.JSONDecodeError as e:
-        raise LlmOutputError(f"Resposta do Llm não é um JSON válido: {e}") from e
+        raise LlmOutputError(f"Resposta do LLM não é um JSON válido: {e}") from e
 
     try:
-        result = RankingResult.model_validate(data)
+        result = AvaliacaoLoteResult.model_validate(data)
     except ValidationError as e:
         raise LlmOutputError(f"JSON não bate com o schema esperado: {e}") from e
 
     ids_validos = {c.id for c in candidatos}
-    ids_citados = {r.id for r in result.recomendacoes}
-    ids_invalidos = ids_citados - ids_validos
+    decisoes: dict[str, AvaliacaoCandidato] = {}
 
-    if ids_invalidos:
-        raise LlmOutputError(
-            f"LLM citou livro(s) que não estavam nos candidatos: {ids_invalidos}"
-        )
+    for avaliacao in result.avaliacoes:
+        if avaliacao.id not in ids_validos:
+            logger.warning("LLM avaliou um id fora dos candidatos: %s", avaliacao.id)
+            continue
+        decisoes.setdefault(avaliacao.id, avaliacao)
 
-    if not result.recomendacoes:
-        raise LlmOutputError("LLM retornou lista de recomendações vazia")
+    if not decisoes:
+        raise LlmOutputError("LLM não avaliou nenhum dos candidatos enviados.")
 
-    confirmados = [r for r in result.recomendacoes if r.atende_objetivo]
-
-    if not confirmados:
-        raise LlmOutputError(
-            "Nenhum candidato foi marcado como atende_objetivo=True pelo LLM."
-        )
-
-    return RankingResult(recomendacoes=confirmados)
+    return decisoes
 
 
 def validate_discovery_output(raw_output: str) -> DiscoveryResult:

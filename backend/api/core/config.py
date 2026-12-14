@@ -1,3 +1,6 @@
+from typing import Literal
+
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,9 +25,28 @@ class Settings(BaseSettings):
     google_books_api_key: str | None = None
     google_books_base_url: str = "https://www.googleapis.com/books/v1/volumes" 
 
-    ollama_base_url: str = "http://localhost:11434"
-    llm_model: str = "llama3.2:3b"
-    
+    # Provedor de LLM: "gemini" (padrão, API do Google) ou "ollama" (modelo local).
+    llm_provider: Literal["gemini", "ollama"] = "gemini"
+    llm_temperature: float = 0.2
+    llm_timeout_segundos: float = 60.0
+    # True: avalia todos os candidatos numa única chamada (rápido e barato
+    # com modelos maiores). False: uma chamada por candidato, como era
+    # necessário com modelos locais pequenos.
+    llm_avaliacao_em_lote: bool = True
+
+    gemini_api_key: str | None = None
+    gemini_model: str = "gemini-3.5-flash-lite"
+
+    # Aceita os nomes antigos do .env (OLLAMA_URL, LLM_MODEL) por compatibilidade.
+    ollama_base_url: str = Field(
+        default="http://localhost:11434",
+        validation_alias=AliasChoices("ollama_base_url", "ollama_url"),
+    )
+    ollama_model: str = Field(
+        default="llama3.2:3b",
+        validation_alias=AliasChoices("ollama_model", "llm_model"),
+    )
+
     @property
     def database_url(self) -> str:
         return (

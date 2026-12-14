@@ -23,23 +23,18 @@ class RankingCandidate(BaseModel):
     Vem do book_validator; o LLM usa isso para calibrar a justificativa."""
 
 
-class RankedBook(BaseModel):
-    """Um item da resposta LLM"""
+class AvaliacaoCandidato(BaseModel):
+    """Decisão do LLM sobre um candidato, na avaliação em lote."""
 
     id: str
-    posicao: int
     atende_objetivo: bool
-    """Decisão explícita do modelo: True só se a descrição confirma o
-    critério ESPECÍFICO do objetivo (não só o gênero/tom geral). O
-    código usa este campo para decidir se o candidato entra na lista
-    final -- não confia na justificativa em texto livre para isso."""
     justificativa: str
 
 
-class RankingResult(BaseModel):
-    """Resposta completa e já validada do LLM"""
+class AvaliacaoLoteResult(BaseModel):
+    """Avaliação de todos os candidatos numa única chamada ao LLM."""
 
-    recomendacoes: list[RankedBook]
+    avaliacoes: list[AvaliacaoCandidato]
 
 
 class KeywordExtractionResult(BaseModel):

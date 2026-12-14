@@ -1,8 +1,8 @@
 import json
 
-import httpx
 import pytest
 
+from api.infrastructure.llm.client import LlmError
 from api.infrastructure.llm.intent_validator import (
     IntentOutputError,
     validate_genre_intent_output,
@@ -17,7 +17,8 @@ class FakeLlm:
         self.resposta = resposta
         self.erro = erro
 
-    def chat_json(self, system_prompt: str, user_prompt: str) -> str:
+    def chat_json(self, system_prompt: str, user_prompt: str, schema=None) -> str:
+        self.schema = schema
         if self.erro:
             raise self.erro
         return self.resposta
@@ -95,7 +96,7 @@ def test_servico_objetivo_com_llm():
 
 
 def test_servico_objetivo_fallback_quando_llm_cai():
-    llm = FakeLlm(erro=httpx.ConnectError("ollama fora do ar"))
+    llm = FakeLlm(erro=LlmError("LLM fora do ar"))
     out = IntentService(llm).interpretar("romance de época", IntentModo.OBJETIVO)
     assert out.interpretado_por_llm is False
     assert out.objetivo == "romance de época"
