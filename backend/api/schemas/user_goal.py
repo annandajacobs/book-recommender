@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from api.models.user_goal import NivelConhecimento
 
@@ -25,6 +25,28 @@ class GoalUpdate(BaseModel):
         return valor
 
 
+class AjusteCreate(BaseModel):
+    texto_original: str = Field(max_length=1000)
+    ajuste: str = Field(max_length=255)
+
+    @field_validator("texto_original", "ajuste")
+    @classmethod
+    def _nao_vazio(cls, valor: str) -> str:
+        valor = " ".join(valor.split())
+        if not valor:
+            raise ValueError("não pode ser vazio")
+        return valor
+
+
+class AjusteOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    texto_original: str
+    ajuste: str
+    created_at: datetime
+
+
 class GoalOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -33,3 +55,4 @@ class GoalOut(BaseModel):
     nivel_conhecimento: NivelConhecimento
     ativo: bool
     created_at: datetime
+    ajustes: list[AjusteOut] = []

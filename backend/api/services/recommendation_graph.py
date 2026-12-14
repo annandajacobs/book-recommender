@@ -16,7 +16,7 @@ aparecem quando o grafo roda com `stream_mode="custom"` (endpoint de
 streaming); numa execução normal (`invoke`) são ignorados.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, Protocol, TypedDict
 
 from langgraph.config import get_stream_writer
@@ -44,6 +44,9 @@ class ContextoLeitor:
     excluidos: list[RecommendedItem]
     """Recomendações anteriores que não devem voltar nesta rodada."""
     perfil: PerfilLeitor
+    ajustes: list[str] = field(default_factory=list)
+    """Refinamentos que o leitor fez ao objetivo na conversa, do mais antigo
+    para o mais recente."""
 
 
 Pipeline = Literal["descoberta", "legado"]

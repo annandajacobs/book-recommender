@@ -11,6 +11,7 @@ from api.infrastructure.llm.schemas import (
 )
 
 LIVROS = ["Duna", "Fundação", "Neuromancer", "Hyperion", "Solaris", "Ubik"]
+PAGINAS = {"Duna": 680, "Fundação": 320, "Neuromancer": 300}
 
 
 class LlmRoteiro:
@@ -21,6 +22,7 @@ class LlmRoteiro:
     def __init__(self):
         self.uso = UsoTokens()
         self.descobertas: list[dict] = []
+        self.avaliacoes: list[dict] = []
 
     def chat_json(self, system_prompt, user_prompt, schema=None):
         payload = json.loads(user_prompt)
@@ -28,6 +30,7 @@ class LlmRoteiro:
             self.descobertas.append(payload)
             return json.dumps({"candidatos": [{"titulo": t, "autor": "Autor"} for t in LIVROS]})
         if schema is AvaliacaoLoteResult:
+            self.avaliacoes.append(payload)
             return json.dumps(
                 {
                     "avaliacoes": [
@@ -44,7 +47,17 @@ class LlmRoteiro:
 class GoogleBooksFake:
     def validar_candidatos_descoberta(self, candidatos):
         return [
-            (c, [BookCandidate(id=f"g-{c.titulo}", titulo=c.titulo, autor="Autor")])
+            (
+                c,
+                [
+                    BookCandidate(
+                        id=f"g-{c.titulo}",
+                        titulo=c.titulo,
+                        autor="Autor",
+                        paginas=PAGINAS.get(c.titulo),
+                    )
+                ],
+            )
             for c in candidatos
         ]
 

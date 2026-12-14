@@ -6,6 +6,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from api.infrastructure.llm.schemas import (
+    ConversaIntentResult,
     GenreIntentRaw,
     GenreIntentResult,
     GenreItem,
@@ -13,6 +14,8 @@ from api.infrastructure.llm.schemas import (
 )
 
 OBJETIVO_MAX_CHARS = 255
+AJUSTE_MAX_CHARS = 255
+TIPOS_CONVERSA = {"ajuste", "novo_objetivo"}
 GENERO_MAX_CHARS = 100
 MAX_GENEROS = 5
 PESO_PADRAO = 0.6
@@ -64,6 +67,38 @@ def validate_goal_intent_output(raw_output: str) -> GoalIntentResult:
         raise IntentOutputError("LLM devolveu um objetivo vazio")
 
     return GoalIntentResult(
+        objetivo=objetivo,
+        nivel_conhecimento=_normalizar_nivel(result.nivel_conhecimento),
+    )
+
+
+def _texto_curto(valor: str | None, limite: int) -> str:
+    return " ".join((valor or "").split())[:limite].rstrip()
+
+
+def validate_conversation_intent_output(raw_output: str) -> ConversaIntentResult:
+    data = _carregar_json(raw_output)
+
+    try:
+        result = ConversaIntentResult.model_validate(data)
+    except ValidationError as e:
+        raise IntentOutputError(f"JSON não bate com o schema esperado: {e}") from e
+
+    tipo = _sem_acento(result.tipo.strip().lower()).replace(" ", "_")
+    if tipo not in TIPOS_CONVERSA:
+        raise IntentOutputError(f"Tipo de mensagem desconhecido: {result.tipo!r}")
+
+    if tipo == "ajuste":
+        ajuste = _texto_curto(result.ajuste, AJUSTE_MAX_CHARS)
+        if not ajuste:
+            raise IntentOutputError("LLM classificou como ajuste, mas não escreveu o ajuste")
+        return ConversaIntentResult(tipo=tipo, ajuste=ajuste)
+
+    objetivo = _texto_curto(result.objetivo, OBJETIVO_MAX_CHARS)
+    if not objetivo:
+        raise IntentOutputError("LLM classificou como novo objetivo, mas o objetivo veio vazio")
+    return ConversaIntentResult(
+        tipo=tipo,
         objetivo=objetivo,
         nivel_conhecimento=_normalizar_nivel(result.nivel_conhecimento),
     )

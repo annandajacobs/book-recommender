@@ -44,6 +44,10 @@ class RecommendationRun(Base):
     """Cópia do texto do objetivo no momento da rodada."""
     pipeline: Mapped[str] = mapped_column(String(20), nullable=False)
     fallback_usado: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    ajustes: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    """Ajustes da conversa que valiam nesta rodada (cópia)."""
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -78,6 +82,7 @@ class RecommendedItem(Base):
     categorias: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     average_rating: Mapped[float | None] = mapped_column(Float, nullable=True)
     ratings_count: Mapped[int | None] = mapped_column(nullable=True)
+    paginas: Mapped[int | None] = mapped_column(nullable=True)
     posicao: Mapped[int] = mapped_column(nullable=False)
     score_deterministico: Mapped[float] = mapped_column(Float, nullable=False)
     justificativa: Mapped[str] = mapped_column(Text, nullable=False)

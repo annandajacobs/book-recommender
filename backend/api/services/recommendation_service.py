@@ -78,6 +78,8 @@ MAX_JA_RECOMENDADOS_NO_PERFIL = 20
 
 MAX_RECOMENDACOES_ANTERIORES = 200
 
+MAX_AJUSTES_NA_RODADA = 10
+
 
 def item_para_saida(item: RecommendedItem) -> RecommendedBook:
     """Converte um item salvo no formato da API."""
@@ -89,6 +91,7 @@ def item_para_saida(item: RecommendedItem) -> RecommendedBook:
         categorias=item.categorias,
         average_rating=item.average_rating,
         ratings_count=item.ratings_count,
+        paginas=item.paginas,
         posicao=item.posicao,
         score_deterministico=item.score_deterministico,
         justificativa=item.justificativa,
@@ -104,6 +107,7 @@ def run_para_saida(run: RecommendationRun) -> RecommendationOut:
         id=run.id,
         goal_id=run.goal_id,
         objetivo=run.objetivo,
+        ajustes=run.ajustes or [],
         pipeline=run.pipeline,
         fallback_usado=run.fallback_usado,
         created_at=run.created_at,
@@ -188,6 +192,7 @@ class RecommendationService:
     def _resultado(estado: EstadoRecomendacao) -> RecommendationOut:
         return RecommendationOut(
             objetivo=estado["goal"].objetivo,
+            ajustes=estado["contexto"].ajustes,
             recomendacoes=estado["recomendacoes"],
             fallback_usado=estado["fallback_usado"],
             pipeline=estado["pipeline"],
@@ -227,10 +232,14 @@ class RecommendationService:
             or item.feedback in (FeedbackRecomendacao.NAO_INTERESSA, FeedbackRecomendacao.JA_LI)
         ]
 
+        # Os mais recentes: um ajuste novo pode substituir um antigo.
+        ajustes = [refinamento.ajuste for refinamento in goal.ajustes][-MAX_AJUSTES_NA_RODADA:]
+
         return ContextoLeitor(
             preferencias=preferencias,
             reading_history=reading_history,
             excluidos=excluidos,
+            ajustes=ajustes,
             perfil=self._montar_perfil(
                 user, goal, preferencias, reading_history, recomendados_antes, excluidos
             ),
@@ -241,7 +250,9 @@ class RecommendationService:
     def no_descobrir(self, estado: EstadoRecomendacao) -> dict:
         progresso("descobrir", "Pensando em livros para o seu pedido…")
         try:
-            descoberta = self._descobrir(estado["goal"].objetivo, estado["contexto"].perfil)
+            descoberta = self._descobrir(
+                estado["goal"].objetivo, estado["contexto"].perfil, estado["contexto"].ajustes
+            )
         except (DiscoveryOutputError, LlmError) as exc:
             logger.warning("Etapa de descoberta falhou. Caindo para pipeline legado: %s", exc)
             return {"descoberta": None}
@@ -310,6 +321,7 @@ class RecommendationService:
                 idioma_resposta=estado["user"].idioma_preferido or "pt",
                 ranking_candidates=ranking_candidates,
                 candidatos_por_id=candidatos_por_id,
+                ajustes=estado["contexto"].ajustes,
             )
         except CandidatosRejeitadosError as exc:
             if estado["pipeline"] == "descoberta":
@@ -399,6 +411,7 @@ class RecommendationService:
             user_id=user.id,
             goal_id=goal.id,
             objetivo=resultado.objetivo,
+            ajustes=resultado.ajustes,
             pipeline=resultado.pipeline,
             fallback_usado=resultado.fallback_usado,
             itens=[
@@ -411,6 +424,7 @@ class RecommendationService:
                     categorias=livro.categorias,
                     average_rating=livro.average_rating,
                     ratings_count=livro.ratings_count,
+                    paginas=livro.paginas,
                     posicao=livro.posicao,
                     score_deterministico=livro.score_deterministico,
                     justificativa=livro.justificativa,
@@ -428,6 +442,7 @@ class RecommendationService:
         self,
         objetivo: str,
         perfil: PerfilLeitor | None = None,
+        ajustes: list[str] | tuple[str, ...] = (),
     ) -> DiscoveryResult:
         """
         Pede ao LLM uma lista de candidatos (título, autor e gêneros), sem
@@ -436,7 +451,7 @@ class RecommendationService:
         Levanta DiscoveryOutputError/LlmError se a chamada ao LLM falhar
         ou não trouxer nada utilizável.
         """
-        system_prompt, user_prompt = build_discovery_prompt(objetivo, perfil)
+        system_prompt, user_prompt = build_discovery_prompt(objetivo, perfil, ajustes=ajustes)
 
         raw_output = self.llm.chat_json(system_prompt, user_prompt, schema=DiscoveryResult)
 
@@ -492,7 +507,10 @@ class RecommendationService:
         contexto: ContextoLeitor,
     ) -> list[BookCandidate]:
         """Busca por palavras-chave no Google Books (sem descoberta pelo LLM)."""
-        termos_busca = self._extrair_termos_busca(goal.objetivo)
+        # Os ajustes também orientam a busca ("sobre a Segunda Guerra"...).
+        termos_busca = self._extrair_termos_busca(
+            "; ".join([goal.objetivo, *contexto.ajustes])
+        )
 
         logger.info("[legado] Termos utilizados na busca: %s", termos_busca)
 
@@ -570,6 +588,7 @@ class RecommendationService:
         idioma_resposta: str,
         ranking_candidates: list[RankingCandidate],
         candidatos_por_id: dict[str, BookCandidate],
+        ajustes: list[str] | tuple[str, ...] = (),
     ) -> list[RecommendedBook]:
         """
         Pede ao LLM uma decisão booleana (atende_objetivo) por candidato e
@@ -594,12 +613,13 @@ class RecommendationService:
         em_lote = settings.llm_avaliacao_em_lote
 
         if em_lote:
-            decisoes = self._avaliar_em_lote(goal, idioma_resposta, ranking_candidates)
+            decisoes = self._avaliar_em_lote(goal, idioma_resposta, ranking_candidates, ajustes)
             avaliacoes = ((c, decisoes.get(c.id)) for c in ranking_candidates)
         else:
             # Gerador: cada candidato só é avaliado se ainda faltar vaga.
             avaliacoes = (
-                (c, self._avaliar_um(goal, idioma_resposta, c)) for c in ranking_candidates
+                (c, self._avaliar_um(goal, idioma_resposta, c, ajustes))
+                for c in ranking_candidates
             )
 
         scores_por_id = {
@@ -662,6 +682,7 @@ class RecommendationService:
                 categorias=candidatos_por_id[candidate.id].categorias,
                 average_rating=candidatos_por_id[candidate.id].average_rating,
                 ratings_count=candidatos_por_id[candidate.id].ratings_count,
+                paginas=candidatos_por_id[candidate.id].paginas,
                 posicao=posicao,
                 score_deterministico=scores_por_id[candidate.id],
                 justificativa=justificativa,
@@ -675,12 +696,14 @@ class RecommendationService:
         goal: UserGoal,
         idioma_resposta: str,
         ranking_candidates: list[RankingCandidate],
+        ajustes: list[str] | tuple[str, ...] = (),
     ) -> dict[str, AvaliacaoCandidato]:
         system_prompt, user_prompt = build_batch_evaluation_prompt(
             objetivo_usuario=goal.objetivo,
             idioma_resposta=idioma_resposta,
             candidatos=ranking_candidates,
             nivel_conhecimento=_valor_nivel(goal),
+            ajustes=ajustes,
         )
         raw_output = self.llm.chat_json(
             system_prompt, user_prompt, schema=AvaliacaoLoteResult
@@ -692,12 +715,14 @@ class RecommendationService:
         goal: UserGoal,
         idioma_resposta: str,
         candidate: RankingCandidate,
+        ajustes: list[str] | tuple[str, ...] = (),
     ) -> SingleCandidateResult | None:
         system_prompt, user_prompt = build_single_candidate_prompt(
             objetivo_usuario=goal.objetivo,
             idioma_resposta=idioma_resposta,
             candidato=candidate,
             nivel_conhecimento=_valor_nivel(goal),
+            ajustes=ajustes,
         )
         try:
             raw_output = self.llm.chat_json(
@@ -739,6 +764,7 @@ class RecommendationService:
                 categorias=candidate.categorias,
                 average_rating=candidate.average_rating,
                 ratings_count=candidate.ratings_count,
+                paginas=candidate.paginas,
                 posicao=posicao,
                 score_deterministico=score,
                 justificativa=(

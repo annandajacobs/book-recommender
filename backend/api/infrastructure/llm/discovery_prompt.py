@@ -72,6 +72,14 @@ PERSONALIZAÇÃO (campo opcional "perfil_leitor"):
 - "idioma_preferido": entre opções equivalentes, prefira obras com
   edição nesse idioma.
 
+AJUSTES (campo opcional "ajustes"):
+
+- São refinamentos que o leitor fez ao objetivo durante a conversa, do
+  mais antigo para o mais recente ("mais curto", "que não seja do
+  Tolkien", "algo parecido com O Hobbit"). Trate-os como parte do
+  objetivo: só sugira obras que respeitem TODOS eles.
+- Se um ajuste contradiz outro, vale o mais recente.
+
 FORMATO:
 
 {
@@ -90,6 +98,7 @@ def build_discovery_prompt(
     objetivo_usuario: str,
     perfil: PerfilLeitor | None = None,
     quantidade_candidatos: int = QUANTIDADE_CANDIDATOS,
+    ajustes: list[str] | tuple[str, ...] = (),
 ) -> tuple[str, str]:
     """
     Retorna (system_prompt, user_prompt) para a etapa de descoberta.
@@ -103,6 +112,9 @@ def build_discovery_prompt(
         "objetivo_usuario": objetivo_usuario,
         "quantidade_candidatos": quantidade_candidatos,
     }
+
+    if ajustes:
+        payload["ajustes"] = list(ajustes)
 
     if perfil is not None:
         # Campos vazios ficam de fora para não poluir o prompt.

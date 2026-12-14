@@ -31,10 +31,17 @@ book-recommender/
 5. Cada livro recomendado recebe **feedback** ("me interessa", "não é pra
    mim", "já li" — `PATCH /api/v1/recommendations/itens/{id}`), que entra
    no perfil usado nas próximas descobertas.
-6. Livros aceitos podem ser marcados no **histórico de leitura**
+6. A conversa tem **memória**: com um objetivo em andamento, cada nova
+   mensagem é classificada pelo agente como **ajuste** desse objetivo
+   ("mais curto", "sem ser do Tolkien", "gostei do segundo") ou como
+   **pedido novo**. Ajustes são reescritos de forma autossuficiente (o
+   agente resolve "o segundo" pelo título da última rodada e "mais curto"
+   por um número de páginas), salvos em `/api/v1/goals/{id}/ajustes` e
+   considerados na descoberta e na avaliação das próximas rodadas.
+7. Livros aceitos podem ser marcados no **histórico de leitura**
    (`/api/v1/reading-history`), com status (lendo, lido, etc.).
 
-No frontend, o fluxo de recomendação é apresentado por meio de uma interface conversacional (ver seção [Frontend](#frontend) abaixo). A API permanece REST e recebe operações estruturadas, como criação de objetivos e preferências. O LLM é utilizado no backend especificamente para a descoberta semântica dos livros, e não para interpretar cada mensagem da conversa.
+No frontend, o fluxo de recomendação é apresentado por meio de uma interface conversacional (ver seção [Frontend](#frontend) abaixo). A API permanece REST e recebe operações estruturadas, como criação de objetivos e preferências. O LLM é utilizado no backend para interpretar as mensagens (`POST /api/v1/intent/interpret`), para a descoberta semântica dos livros e para avaliar os candidatos.
 
 ## Backend
 
@@ -145,7 +152,11 @@ src/
 A tela principal utiliza uma interface conversacional para transformar a interação com o sistema de recomendação em uma sequência de mensagens. A conversa, porém, não é conduzida por um agente de IA: as ações disponíveis são determinadas pela interface e convertidas em chamadas à API REST.
 
 O texto digitado pode ser enviado em dois modos:
-- **Objetivo** (padrão): cria um novo objetivo de leitura e solicita recomendações.
+- **Objetivo** (padrão): cria um novo objetivo de leitura e solicita
+  recomendações. Se já houver um objetivo em andamento, o agente pode
+  tratar a mensagem como um ajuste dele; a resposta mostra o ajuste
+  entendido, com o botão "Não, é um pedido novo" para desfazê-lo e criar
+  um objetivo com o texto como foi digitado.
 - **Gênero**: cria uma preferência de gênero e refaz a busca considerando
   o gênero atual.
 
@@ -216,11 +227,14 @@ custo/tokens e das ressalvas de cada métrica.
 
 ## Limitações conhecidas
 
-- A interface conversacional ainda não possui interpretação de linguagem natural para inferir automaticamente a intenção do usuário. O tipo da entrada é definido pelo modo selecionado no composer (objetivo ou gênero).
+- O modo do composer (objetivo ou gênero) ainda define o tipo da
+  entrada; o agente só decide entre ajuste e pedido novo dentro do modo
+  objetivo.
 - Não há checagem de duplicidade de objetivo nem validação do que é
   digitado como "gênero" (aceita qualquer texto).
-- Recomendações não são persistidas — cada busca é recalculada na hora;
-  o que fica salvo é apenas o objetivo/preferência que gerou a busca.
+- Ajustes que o Google Books não permite verificar (ex.: páginas
+  ausentes no registro) não reprovam o livro: a avaliação só rejeita
+  quando os dados mostram que o ajuste foi violado.
 
 ## Próximos passos possíveis
 
@@ -228,4 +242,5 @@ custo/tokens e das ressalvas de cada métrica.
   texto fora do padrão).
 - Regra de "objetivo ativo único" garantida no backend, não só no
   frontend.
-- Camada de interpretação de linguagem natural: adicionar um endpoint de interpretação (/chat) capaz de transformar mensagens livres em uma estrutura de intenção, objetivo, nível e preferências antes de acionar o pipeline de recomendação.
+- Deixar o agente decidir também entre objetivo e gênero, dispensando o
+  seletor de modo do composer.

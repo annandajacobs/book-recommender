@@ -8,6 +8,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from api.database.base import Base
 
 if TYPE_CHECKING:
+    from api.models.goal_refinement import GoalRefinement
     from api.models.user import User
 
 
@@ -28,3 +29,8 @@ class UserGoal(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     user: Mapped["User"] = relationship(back_populates="goals")
+    ajustes: Mapped[list["GoalRefinement"]] = relationship(
+        back_populates="goal",
+        cascade="all, delete-orphan",
+        order_by="GoalRefinement.id",
+    )

@@ -45,6 +45,14 @@ REGRAS OBRIGATÓRIAS:
    CLARAMENTE um nível incompatível (ex.: obra avançada para um
    iniciante). Se a descrição não disser nada sobre o nível, não
    rejeite por isso. Ignore o nível em ficção ou leitura por lazer.
+
+8. "ajustes" (opcional) são refinamentos que o leitor fez ao objetivo
+   durante a conversa, do mais antigo para o mais recente. Eles valem
+   como parte do objetivo: marque false se os dados mostrarem que o
+   candidato viola um ajuste (ex.: "menos de 300 páginas" e o livro tem
+   500; "que não seja do Tolkien" e o autor é Tolkien). Se um ajuste
+   contradiz outro, vale o mais recente. Se os dados não permitirem
+   verificar um ajuste, não rejeite por isso.
 """
 
 
@@ -54,7 +62,7 @@ Você é um sistema de avaliação de recomendação de livros.
 Sua tarefa é decidir se UM ÚNICO livro candidato atende ao objetivo
 do usuário. Registre a decisão no campo "atende_objetivo" (true/false).
 {REGRAS_AVALIACAO}
-8. Responda SOMENTE com JSON válido, neste formato exato:
+9. Responda SOMENTE com JSON válido, neste formato exato:
 
 {{
   "atende_objetivo": true,
@@ -74,14 +82,14 @@ Registre cada decisão no campo "atende_objetivo" (true/false).
 
 Cada candidato da lista segue as regras abaixo.
 {REGRAS_AVALIACAO}
-8. Avalie TODOS os candidatos recebidos, exatamente uma vez cada, usando
+9. Avalie TODOS os candidatos recebidos, exatamente uma vez cada, usando
    o "id" do candidato sem alterá-lo. Não inclua livros que não estão
    na lista.
 
-9. Avalie cada candidato por si só: não deixe de aprovar um livro só
+10. Avalie cada candidato por si só: não deixe de aprovar um livro só
    porque outro da lista também atende.
 
-10. Responda SOMENTE com JSON válido, neste formato exato:
+11. Responda SOMENTE com JSON válido, neste formato exato:
 
 {{
   "avaliacoes": [
@@ -97,11 +105,18 @@ Nenhum texto antes ou depois do JSON.
 """
 
 
+def _incluir_ajustes(payload: dict, ajustes: list[str] | tuple[str, ...]) -> None:
+    # Só entra quando há ajustes: sem eles, o prompt fica igual ao de antes.
+    if ajustes:
+        payload["ajustes"] = list(ajustes)
+
+
 def build_single_candidate_prompt(
     objetivo_usuario: str,
     idioma_resposta: str,
     candidato: RankingCandidate,
     nivel_conhecimento: str | None = None,
+    ajustes: list[str] | tuple[str, ...] = (),
 ) -> tuple[str, str]:
     """
     Retorna (system_prompt, user_prompt) para avaliar UM candidato por vez.
@@ -113,6 +128,7 @@ def build_single_candidate_prompt(
         "idioma_resposta": idioma_resposta,
         "candidato": candidato.model_dump(),
     }
+    _incluir_ajustes(payload, ajustes)
 
     user_prompt = json.dumps(
         payload,
@@ -128,6 +144,7 @@ def build_batch_evaluation_prompt(
     idioma_resposta: str,
     candidatos: list[RankingCandidate],
     nivel_conhecimento: str | None = None,
+    ajustes: list[str] | tuple[str, ...] = (),
 ) -> tuple[str, str]:
     """
     Retorna (system_prompt, user_prompt) para avaliar TODOS os candidatos
@@ -140,6 +157,7 @@ def build_batch_evaluation_prompt(
         "idioma_resposta": idioma_resposta,
         "candidatos": [candidato.model_dump() for candidato in candidatos],
     }
+    _incluir_ajustes(payload, ajustes)
 
     user_prompt = json.dumps(
         payload,

@@ -110,6 +110,21 @@ class GoalIntentResult(BaseModel):
     """'iniciante' | 'intermediario' | 'avancado' | None (sem indício claro)."""
 
 
+class ConversaIntentResult(BaseModel):
+    """
+    Mensagem enviada numa conversa que já tem um objetivo: o LLM decide se
+    é um AJUSTE desse objetivo ou um pedido NOVO.
+    """
+
+    tipo: str
+    """'ajuste' | 'novo_objetivo'."""
+    ajuste: str | None = None
+    """tipo == 'ajuste': a instrução, autossuficiente e com referências resolvidas."""
+    objetivo: str | None = None
+    """tipo == 'novo_objetivo': o novo objetivo, como em GoalIntentResult."""
+    nivel_conhecimento: str | None = None
+
+
 class GenreItemRaw(BaseModel):
     """Item de gênero como o LLM devolveu -- pode vir sujo (peso como texto etc.)."""
 

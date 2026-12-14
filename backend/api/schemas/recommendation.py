@@ -14,6 +14,7 @@ class RecommendedBook(BaseModel):
     categorias: list[str] = []
     average_rating: float | None = None
     ratings_count: int | None = None
+    paginas: int | None = None
     posicao: int
     score_deterministico: float
     justificativa: str
@@ -28,6 +29,8 @@ class RecommendationOut(BaseModel):
     """Id da rodada salva (recommendation_runs)."""
     goal_id: int | None = None
     objetivo: str
+    ajustes: list[str] = []
+    """Ajustes da conversa considerados nesta rodada."""
     recomendacoes: list[RecommendedBook]
     fallback_usado: bool = False
     pipeline: str = "descoberta"
