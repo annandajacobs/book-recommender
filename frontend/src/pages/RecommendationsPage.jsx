@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import BookCard from "../components/BookCard";
 import EmptyState from "../components/EmptyState";
 import {
+  ProgressBubble,
   SystemBubble,
   SystemContent,
   TypingBubble,
@@ -72,12 +73,16 @@ export default function RecommendationsPage() {
   }
 
   async function runRecommendations(gid) {
-    const typingId = push({ role: "system", kind: "typing", label: "Buscando recomendações…" });
+    const progressId = push({ role: "system", kind: "progress", steps: [] });
     try {
-      const data = await api.getRecommendations(gid);
-      resolve(typingId, { role: "system", kind: "books", payload: data });
+      const data = await api.streamRecommendations(gid, ({ mensagem }) => {
+        setThread((prev) =>
+          prev.map((m) => (m.id === progressId ? { ...m, steps: [...m.steps, mensagem] } : m))
+        );
+      });
+      resolve(progressId, { role: "system", kind: "books", payload: data });
     } catch (err) {
-      resolve(typingId, { role: "system", kind: "error", text: err.message });
+      resolve(progressId, { role: "system", kind: "error", text: err.message });
     }
   }
 
@@ -329,6 +334,9 @@ export default function RecommendationsPage() {
         {thread.map((msg) => {
           if (msg.kind === "typing") {
             return <TypingBubble key={msg.id} label={msg.label} />;
+          }
+          if (msg.kind === "progress") {
+            return <ProgressBubble key={msg.id} steps={msg.steps} />;
           }
           if (msg.role === "user") {
             return <UserBubble key={msg.id}>{msg.text}</UserBubble>;

@@ -21,12 +21,40 @@ class ApiError extends Error {
   }
 }
 
-async function request(path, { method = "GET", body, auth = true, signal } = {}) {
+function buildHeaders(auth) {
   const headers = { "Content-Type": "application/json" };
   if (auth) {
     const token = getToken();
     if (token) headers.Authorization = `Bearer ${token}`;
   }
+  return headers;
+}
+
+function connectionError() {
+  return new ApiError(
+    "Não foi possível conectar à API. Ela está rodando em " + API_URL + "?",
+    0
+  );
+}
+
+async function errorFromResponse(response, path) {
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    // corpo vazio ou não-JSON
+  }
+  const detail =
+    (data && (data.detail || data.message)) ||
+    `Erro ${response.status} ao chamar ${path}`;
+  return new ApiError(
+    typeof detail === "string" ? detail : JSON.stringify(detail),
+    response.status
+  );
+}
+
+async function request(path, { method = "GET", body, auth = true, signal } = {}) {
+  const headers = buildHeaders(auth);
 
   let response;
   try {
@@ -37,32 +65,83 @@ async function request(path, { method = "GET", body, auth = true, signal } = {})
       signal,
     });
   } catch {
-    throw new ApiError(
-      "Não foi possível conectar à API. Ela está rodando em " + API_URL + "?",
-      0
-    );
+    throw connectionError();
   }
 
   if (response.status === 204) return null;
+  if (!response.ok) throw await errorFromResponse(response, path);
 
-  let data = null;
   try {
-    data = await response.json();
+    return await response.json();
   } catch {
-    // corpo vazio ou não-JSON
+    return null; // corpo vazio ou não-JSON
+  }
+}
+
+// Lê uma resposta Server-Sent Events via fetch (o EventSource do navegador
+// só faz GET e não envia o header de autenticação). Chama onEvent para cada
+// evento recebido: { event, data }.
+async function streamRequest(path, { body, onEvent, signal }) {
+  let response;
+  try {
+    response = await fetch(`${API_URL}${path}`, {
+      method: "POST",
+      headers: buildHeaders(true),
+      body: JSON.stringify(body ?? {}),
+      signal,
+    });
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    throw connectionError();
   }
 
-  if (!response.ok) {
-    const detail =
-      (data && (data.detail || data.message)) ||
-      `Erro ${response.status} ao chamar ${path}`;
-    throw new ApiError(
-      typeof detail === "string" ? detail : JSON.stringify(detail),
-      response.status
-    );
-  }
+  if (!response.ok) throw await errorFromResponse(response, path);
 
-  return data;
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    let fim;
+    while ((fim = buffer.indexOf("\n\n")) !== -1) {
+      const bloco = buffer.slice(0, fim);
+      buffer = buffer.slice(fim + 2);
+
+      let event = "message";
+      let data = "";
+      for (const linha of bloco.split("\n")) {
+        if (linha.startsWith("event:")) event = linha.slice(6).trim();
+        else if (linha.startsWith("data:")) data += linha.slice(5).trim();
+      }
+      if (data) onEvent({ event, data: JSON.parse(data) });
+    }
+  }
+}
+
+// Gera recomendações acompanhando cada etapa do agente.
+// onProgress recebe { etapa, mensagem }; resolve com o resultado final.
+async function streamRecommendations(goalId, onProgress, signal) {
+  const path = "/api/v1/recommendations/stream";
+  let resultado = null;
+
+  await streamRequest(path, {
+    body: { goal_id: goalId ?? null },
+    signal,
+    onEvent: ({ event, data }) => {
+      if (event === "progresso") onProgress?.(data);
+      else if (event === "resultado") resultado = data;
+      else if (event === "erro") throw new ApiError(data.detail, data.status);
+    },
+  });
+
+  if (!resultado) {
+    throw new ApiError("A conexão terminou antes do resultado. Tente de novo.", 0);
+  }
+  return resultado;
 }
 
 export const api = {
@@ -90,6 +169,7 @@ export const api = {
   interpretIntent: (texto, modo) =>
     request("/api/v1/intent/interpret", { method: "POST", body: { texto, modo } }),
 
+  streamRecommendations,
   // POST: cada chamada gera e salva uma nova rodada de recomendações.
   getRecommendations: (goalId, signal) =>
     request("/api/v1/recommendations/", {
