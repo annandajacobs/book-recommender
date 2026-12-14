@@ -17,6 +17,19 @@ const NIVEL_LABELS = {
   avancado: "avançado",
 };
 
+// `pipeline` diz COMO os candidatos foram encontrados; `fallback_usado` diz
+// se a avaliação pelo modelo falhou e a ordem veio só do score.
+function pipelineNote({ pipeline, fallback_usado }) {
+  const origem =
+    pipeline === "legado"
+      ? "Busca por palavras-chave no Google Books (a descoberta semântica não retornou resultados)"
+      : "Descoberta semântica via modelo de linguagem, validada no Google Books";
+  const avaliacao = fallback_usado
+    ? " — ordenado por compatibilidade com seu perfil, sem avaliação do modelo."
+    : ".";
+  return origem + avaliacao;
+}
+
 function uid() {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
 }
@@ -119,7 +132,7 @@ export default function RecommendationsPage() {
           payload: { goal: resumed, prefs: prefsData },
         });
         await runRecommendations(resumed.id);
-        setModel("objetivo");
+        setMode("objetivo");
         setStep("ready");
         return;
       }
@@ -252,12 +265,21 @@ export default function RecommendationsPage() {
   }
 
   async function handleAddToHistory(book) {
-    await api.createHistoryEntry({
-      book_id: book.id,
-      titulo: book.titulo,
-      autor: book.autor,
-      status: "lendo",
-    });
+    try {
+      await api.createHistoryEntry({
+        book_id: book.id,
+        titulo: book.titulo,
+        autor: book.autor,
+        status: "lendo",
+      });
+    } catch (err) {
+      push({
+        role: "system",
+        kind: "error",
+        text: `Não consegui marcar "${book.titulo}" como lendo: ${err.message}`,
+      });
+      throw err; // o BookCard não deve se marcar como adicionado
+    }
     push({
       role: "system",
       kind: "text",
@@ -319,11 +341,12 @@ export default function RecommendationsPage() {
               <SystemContent key={msg.id} label="Recomendações">
                 <div className="pipeline-note">
                   <span
-                    className={"pipeline-dot" + (result.fallback_usado ? " fallback" : "")}
+                    className={
+                      "pipeline-dot" +
+                      (result.pipeline === "legado" || result.fallback_usado ? " fallback" : "")
+                    }
                   />
-                  {result.fallback_usado
-                    ? "Usando busca por palavras-chave (a descoberta semântica não retornou resultados)."
-                    : "Descoberta semântica via modelo de linguagem, validada no Google Books."}
+                  {pipelineNote(result)}
                 </div>
                 {result.recomendacoes.length === 0 ? (
                   <EmptyState

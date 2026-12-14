@@ -9,12 +9,16 @@ export default function BookCard({ book, onAddToHistory }) {
     try {
       await onAddToHistory(book);
       setAdded(true);
+    } catch {
+      // o erro já é exibido na conversa por quem chamou; o botão continua disponível
     } finally {
       setAdding(false);
     }
   }
 
-  const scorePercent = Math.round(book.score_deterministico * 100);
+  // O score não é uma porcentagem: começa em 1 e soma bônus de idioma,
+  // gêneros favoritos e avaliação (sem teto fixo).
+  const score = book.score_deterministico?.toFixed(1);
 
   return (
     <article className="book-card">
@@ -34,8 +38,11 @@ export default function BookCard({ book, onAddToHistory }) {
             </div>
             {book.autor && <div className="book-author">{book.autor}</div>}
           </div>
-          <span className="book-score" title="Aderência calculada ao seu perfil">
-            {scorePercent}
+          <span
+            className="book-score"
+            title="Score de compatibilidade com seu perfil (idioma, gêneros favoritos e avaliações). Quanto maior, melhor."
+          >
+            {score}
           </span>
         </div>
 
