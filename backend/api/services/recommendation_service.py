@@ -61,6 +61,16 @@ class NoBooksFoundError(Exception):
     """Nenhum candidato sobrou depois dos filtros, em nenhum dos pipelines."""
 
 
+class CandidatosRejeitadosError(Exception):
+    """O LLM avaliou os candidatos e concluiu que nenhum atende ao objetivo.
+
+    Diferente de LlmError/LlmOutputError (LLM indisponível ou resposta
+    inválida): aqui houve um julgamento, então NÃO se deve cair no
+    fallback por score -- isso recomendaria livros que o LLM acabou de
+    reprovar.
+    """
+
+
 class RecommendationService:
     def __init__(
         self,
@@ -166,6 +176,14 @@ class RecommendationService:
                 candidatos_por_id=candidatos_por_id,
             )
             fallback_usado = False
+        except CandidatosRejeitadosError as exc:
+            logger.info("%s Tentando candidatos do pipeline legado.", exc)
+            return self._recommend_legado(
+                user=user,
+                goal=goal,
+                preferencias=preferencias,
+                reading_history=reading_history,
+            )
         except (LlmOutputError, LlmError) as exc:
             logger.warning(
                 "Reranking falhou. Usando fallback por score: %s",
@@ -249,16 +267,23 @@ class RecommendationService:
 
         Dois modos (LLM_AVALIACAO_EM_LOTE):
         - em lote (padrão): uma única chamada avalia todos os candidatos;
-          rápido e barato com modelos como o Gemini. Se essa chamada
-          falhar, levanta LlmOutputError/LlmError e quem chama usa o
-          fallback por score.
+          rápido e barato com modelos como o Gemini. Candidato sem
+          decisão na resposta conta como "não atende".
         - individual: uma chamada por candidato, parando ao completar a
           lista -- modelos locais pequenos (ex.: llama3.2:3b) seguem essa
           divisão com muito mais consistência. Falha em um candidato
           conta como "não atende".
+
+        Se nenhum candidato for aceito:
+        - CandidatosRejeitadosError quando o LLM julgou todos e rejeitou;
+        - LlmOutputError quando houve falha de avaliação (resposta inválida,
+          ou alguma chamada individual falhou) -- não dá para afirmar que
+          foi uma rejeição. LlmError da chamada em lote é propagado.
         """
 
-        if settings.llm_avaliacao_em_lote:
+        em_lote = settings.llm_avaliacao_em_lote
+
+        if em_lote:
             decisoes = self._avaliar_em_lote(goal, idioma_resposta, ranking_candidates)
             avaliacoes = ((c, decisoes.get(c.id)) for c in ranking_candidates)
         else:
@@ -275,9 +300,15 @@ class RecommendationService:
         }
 
         aceitos: list[tuple[RankingCandidate, str]] = []
+        # No modo individual, decisão None = a chamada falhou para aquele candidato.
+        houve_falha_de_avaliacao = False
 
         for candidate, decisao in avaliacoes:
-            if decisao is None or not decisao.atende_objetivo:
+            if decisao is None:
+                houve_falha_de_avaliacao = houve_falha_de_avaliacao or not em_lote
+                continue
+
+            if not decisao.atende_objetivo:
                 continue
 
             if any(
@@ -298,8 +329,12 @@ class RecommendationService:
                 break
 
         if not aceitos:
-            raise LlmOutputError(
-                "Nenhum candidato foi marcado como atende_objetivo=True pelo LLM."
+            if houve_falha_de_avaliacao:
+                raise LlmOutputError(
+                    "Nenhum candidato aprovado e houve falhas na avaliação individual."
+                )
+            raise CandidatosRejeitadosError(
+                f"O LLM avaliou {len(ranking_candidates)} candidatos e rejeitou todos."
             )
 
         logger.info(
@@ -472,6 +507,10 @@ class RecommendationService:
                 ranking_candidates=ranking_candidates,
                 candidatos_por_id=candidatos_por_id,
             )
+            fallback_usado = False
+        except CandidatosRejeitadosError as exc:
+            logger.info("[legado] %s Nenhuma recomendação será feita.", exc)
+            resultado_final = []
             fallback_usado = False
         except (LlmOutputError, LlmError) as exc:
             logger.warning("[legado] LLM falhou. Usando fallback determinístico: %s", exc)

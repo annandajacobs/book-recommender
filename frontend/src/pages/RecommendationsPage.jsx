@@ -339,19 +339,21 @@ export default function RecommendationsPage() {
             const result = msg.payload;
             return (
               <SystemContent key={msg.id} label="Recomendações">
-                <div className="pipeline-note">
-                  <span
-                    className={
-                      "pipeline-dot" +
-                      (result.pipeline === "legado" || result.fallback_usado ? " fallback" : "")
-                    }
-                  />
-                  {pipelineNote(result)}
-                </div>
+                {result.recomendacoes.length > 0 && (
+                  <div className="pipeline-note">
+                    <span
+                      className={
+                        "pipeline-dot" +
+                        (result.pipeline === "legado" || result.fallback_usado ? " fallback" : "")
+                      }
+                    />
+                    {pipelineNote(result)}
+                  </div>
+                )}
                 {result.recomendacoes.length === 0 ? (
                   <EmptyState
                     title="Nada encontrado para esse objetivo"
-                    description="Tente ajustar o texto do objetivo ou adicionar preferências de gênero."
+                    description="Nenhum dos livros que encontrei combina de verdade com o que você pediu. Tente descrever o objetivo de outro jeito ou adicionar preferências de gênero."
                   />
                 ) : (
                   <div className="book-list">
