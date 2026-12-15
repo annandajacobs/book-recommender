@@ -1,53 +1,61 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "../api/client";
-import Loader from "../components/Loader";
+import { queryKeys, useInvalidatingMutation, usePreferences } from "../api/queries";
 import EmptyState from "../components/EmptyState";
+import Loader from "../components/Loader";
+import styles from "./PreferencesPage.module.css";
+
+function PreferenceRow({ pref, onCommitWeight, onRemove, removing }) {
+  // O slider mexe só no valor local; a API é chamada ao soltar.
+  const [peso, setPeso] = useState(pref.peso);
+
+  return (
+    <div className={styles.row}>
+      <span className={styles.genre}>{pref.genero}</span>
+      <div className={styles.range}>
+        <input
+          type="range"
+          min="0"
+          max="1"
+          step="0.05"
+          value={peso}
+          aria-label={`Peso de ${pref.genero}`}
+          onChange={(e) => setPeso(parseFloat(e.target.value))}
+          onPointerUp={() => onCommitWeight(pref, peso)}
+          onKeyUp={() => onCommitWeight(pref, peso)}
+        />
+        <span className={styles.value}>{peso.toFixed(2)}</span>
+      </div>
+      <button className="link-remove" onClick={() => onRemove(pref)} disabled={removing}>
+        remover
+      </button>
+    </div>
+  );
+}
 
 export default function PreferencesPage() {
-  const [prefs, setPrefs] = useState(null);
   const [genero, setGenero] = useState("");
-  const [error, setError] = useState(null);
-  const [submitting, setSubmitting] = useState(false);
+  const prefsQuery = usePreferences();
 
-  async function load() {
-    const data = await api.listPreferences();
-    setPrefs(data);
-  }
+  const criar = useInvalidatingMutation(api.createPreference, [queryKeys.preferences]);
+  const atualizarPeso = useInvalidatingMutation(
+    ({ id, peso }) => api.updatePreference(id, { peso }),
+    [queryKeys.preferences]
+  );
+  const remover = useInvalidatingMutation(api.deletePreference, [queryKeys.preferences]);
 
-  useEffect(() => {
-    load();
-  }, []);
-
-  async function handleCreate(e) {
+  function handleCreate(e) {
     e.preventDefault();
     if (!genero.trim()) return;
-    setError(null);
-    setSubmitting(true);
-    try {
-      await api.createPreference({ genero: genero.trim(), peso: 0.5 });
-      setGenero("");
-      await load();
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setSubmitting(false);
-    }
+    criar.mutate({ genero: genero.trim(), peso: 0.5 }, { onSuccess: () => setGenero("") });
   }
 
-  async function updateWeight(pref, peso) {
-    setPrefs((prev) =>
-      prev.map((p) => (p.id === pref.id ? { ...p, peso } : p))
-    );
+  function commitWeight(pref, peso) {
+    if (peso !== pref.peso) atualizarPeso.mutate({ id: pref.id, peso });
   }
 
-  async function commitWeight(pref, peso) {
-    await api.updatePreference(pref.id, { peso });
-  }
-
-  async function remove(pref) {
-    await api.deletePreference(pref.id);
-    await load();
-  }
+  const erroLista = prefsQuery.error ?? atualizarPeso.error ?? remover.error;
+  const prefs = prefsQuery.data;
 
   return (
     <div>
@@ -55,41 +63,31 @@ export default function PreferencesPage() {
         <div className="page-eyebrow">Como você lê</div>
         <h1>Preferências de gênero</h1>
         <p>
-          O peso indica o quanto cada gênero pesa no ranqueamento das suas
-          recomendações — 0 quase ignora o gênero, 1 prioriza fortemente.
+          O peso indica o quanto cada gênero pesa no ranqueamento das suas recomendações: 0 quase
+          ignora o gênero, 1 prioriza fortemente.
         </p>
       </div>
 
-      {prefs === null ? (
+      {erroLista && <div className="error-banner">{erroLista.message}</div>}
+
+      {prefsQuery.isPending ? (
         <Loader label="Carregando preferências…" />
-      ) : prefs.length === 0 ? (
+      ) : !prefs ? null : prefs.length === 0 ? (
         <EmptyState
           title="Nenhuma preferência ainda"
           description="Adicione gêneros que você gosta para refinar suas recomendações."
         />
       ) : (
-        <div className="section" style={{ marginBottom: 40 }}>
-          <div className="form-panel" style={{ maxWidth: "100%" }}>
+        <div className="section">
+          <div className={`form-panel ${styles.panel}`}>
             {prefs.map((pref) => (
-              <div className="pref-row" key={pref.id}>
-                <span className="pref-genre">{pref.genero}</span>
-                <div className="range-row">
-                  <input
-                    type="range"
-                    min="0"
-                    max="1"
-                    step="0.05"
-                    value={pref.peso}
-                    onChange={(e) => updateWeight(pref, parseFloat(e.target.value))}
-                    onMouseUp={(e) => commitWeight(pref, parseFloat(e.target.value))}
-                    onTouchEnd={(e) => commitWeight(pref, parseFloat(e.target.value))}
-                  />
-                  <span className="range-value">{pref.peso.toFixed(2)}</span>
-                </div>
-                <button className="pref-remove" onClick={() => remove(pref)}>
-                  remover
-                </button>
-              </div>
+              <PreferenceRow
+                key={`${pref.id}-${pref.peso}`}
+                pref={pref}
+                onCommitWeight={commitWeight}
+                onRemove={(p) => remover.mutate(p.id)}
+                removing={remover.isPending}
+              />
             ))}
           </div>
         </div>
@@ -97,7 +95,7 @@ export default function PreferencesPage() {
 
       <div className="section-label">Novo gênero</div>
       <div className="form-panel">
-        {error && <div className="error-banner">{error}</div>}
+        {criar.error && <div className="error-banner">{criar.error.message}</div>}
         <form onSubmit={handleCreate}>
           <div className="field">
             <label htmlFor="genero">Gênero</label>
@@ -110,8 +108,8 @@ export default function PreferencesPage() {
               required
             />
           </div>
-          <button className="btn" type="submit" disabled={submitting}>
-            {submitting ? "Salvando…" : "Adicionar gênero"}
+          <button className="btn" type="submit" disabled={criar.isPending}>
+            {criar.isPending ? "Salvando…" : "Adicionar gênero"}
           </button>
         </form>
       </div>

@@ -1,9 +1,10 @@
-import { createContext, useContext, useEffect, useState, useCallback } from "react";
-import { api, getToken, setToken, clearToken } from "../api/client";
-
-const AuthContext = createContext(null);
+import { useCallback, useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { api, clearToken, getToken, setToken } from "../api/client";
+import { AuthContext } from "./auth-context";
 
 export function AuthProvider({ children }) {
+  const queryClient = useQueryClient();
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
 
@@ -14,8 +15,7 @@ export function AuthProvider({ children }) {
       return;
     }
     try {
-      const me = await api.me();
-      setUser(me);
+      setUser(await api.me());
     } catch {
       clearToken();
       setUser(null);
@@ -30,6 +30,8 @@ export function AuthProvider({ children }) {
 
   async function login(email, senha) {
     const { access_token } = await api.login({ email, senha });
+    // Nada em cache pode vazar de uma conta para outra.
+    queryClient.clear();
     setToken(access_token);
     await loadUser();
   }
@@ -41,6 +43,7 @@ export function AuthProvider({ children }) {
 
   function logout() {
     clearToken();
+    queryClient.clear();
     setUser(null);
   }
 
@@ -49,10 +52,4 @@ export function AuthProvider({ children }) {
       {children}
     </AuthContext.Provider>
   );
-}
-
-export function useAuth() {
-  const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error("useAuth deve ser usado dentro de AuthProvider");
-  return ctx;
 }

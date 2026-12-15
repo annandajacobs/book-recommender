@@ -1,0 +1,99 @@
+.contextChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.goalChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  padding: 5px 13px;
+  font-size: 13px;
+  background: var(--bg-raised);
+  max-width: 100%;
+}
+
+.goalChip.isActive {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 500;
+}
+
+.goalChip.ajuste {
+  gap: 6px;
+  border-style: dashed;
+  border-color: var(--gold);
+  background: var(--gold-soft);
+  color: #6f4f1c;
+}
+
+.goalChip.genre {
+  color: var(--ink-soft);
+}
+
+.goalChip.small {
+  font-size: 12px;
+  padding: 2px 10px;
+}
+
+.level {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--accent);
+  opacity: 0.75;
+  text-transform: uppercase;
+}
+
+.pipelineNote {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: 12px;
+  color: var(--ink-faint);
+  margin-bottom: var(--space-3);
+}
+
+.pipelineDot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  transform: translateY(-1px);
+}
+
+.pipelineDot.fallback {
+  background: var(--gold);
+}
+
+.ajustes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+
+.ajustesLabel {
+  font-size: 12px;
+  color: var(--ink-faint);
+}
+
+.bookList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.messageActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}

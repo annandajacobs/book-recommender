@@ -1,7 +1,10 @@
-import { useEffect, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Meh, ThumbsDown, ThumbsUp } from "lucide-react";
 import { api } from "../api/client";
-import Loader from "../components/Loader";
+import { queryKeys, useHistory, useInvalidatingMutation } from "../api/queries";
 import EmptyState from "../components/EmptyState";
+import Loader from "../components/Loader";
+import styles from "./HistoryPage.module.css";
 
 const STATUS_LABELS = {
   lendo: "Lendo",
@@ -10,42 +13,43 @@ const STATUS_LABELS = {
 };
 
 const FEEDBACK_OPTIONS = [
-  { value: "gostou", icon: "👍", label: "Gostou" },
-  { value: "neutro", icon: "😐", label: "Neutro" },
-  { value: "nao_gostou", icon: "👎", label: "Não gostou" },
+  { value: "gostou", icon: ThumbsUp, label: "Gostou" },
+  { value: "neutro", icon: Meh, label: "Neutro" },
+  { value: "nao_gostou", icon: ThumbsDown, label: "Não gostou" },
 ];
 
+// Atualiza na hora (otimista) e desfaz se a API recusar.
+function useUpdateEntry() {
+  const queryClient = useQueryClient();
+  const key = queryKeys.history;
+
+  return useMutation({
+    mutationFn: ({ id, changes }) => api.updateHistoryEntry(id, changes),
+    onMutate: async ({ id, changes }) => {
+      await queryClient.cancelQueries({ queryKey: key });
+      const anterior = queryClient.getQueryData(key);
+      queryClient.setQueryData(key, (entries) =>
+        entries?.map((e) => (e.id === id ? { ...e, ...changes } : e)),
+      );
+      return { anterior };
+    },
+    onError: (_err, _vars, context) => queryClient.setQueryData(key, context?.anterior),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
+  });
+}
+
 export default function HistoryPage() {
-  const [entries, setEntries] = useState(null);
+  const historyQuery = useHistory();
+  const atualizar = useUpdateEntry();
+  const remover = useInvalidatingMutation(api.deleteHistoryEntry, [queryKeys.history]);
 
-  async function load() {
-    const data = await api.listHistory();
-    setEntries(data);
-  }
-
-  useEffect(() => {
-    load();
-  }, []);
-
-  async function updateStatus(entry, status) {
-    setEntries((prev) =>
-      prev.map((e) => (e.id === entry.id ? { ...e, status } : e))
-    );
-    await api.updateHistoryEntry(entry.id, { status });
-  }
-
-  async function updateFeedback(entry, feedback) {
+  function updateFeedback(entry, feedback) {
     const next = entry.feedback === feedback ? null : feedback;
-    setEntries((prev) =>
-      prev.map((e) => (e.id === entry.id ? { ...e, feedback: next } : e))
-    );
-    await api.updateHistoryEntry(entry.id, { feedback: next });
+    atualizar.mutate({ id: entry.id, changes: { feedback: next } });
   }
 
-  async function remove(entry) {
-    await api.deleteHistoryEntry(entry.id);
-    await load();
-  }
+  const erro = historyQuery.error ?? atualizar.error ?? remover.error;
+  const entries = historyQuery.data;
 
   return (
     <div>
@@ -55,53 +59,67 @@ export default function HistoryPage() {
         <p>Livros que você marcou a partir de recomendações, com status e feedback.</p>
       </div>
 
-      {entries === null ? (
+      {erro && <div className="error-banner">{erro.message}</div>}
+
+      {historyQuery.isPending ? (
         <Loader label="Carregando histórico…" />
-      ) : entries.length === 0 ? (
+      ) : !entries ? null : entries.length === 0 ? (
         <EmptyState
           title="Nenhum livro no histórico ainda"
           description="Marque um livro como 'lendo' a partir da página de recomendações para começar."
         />
       ) : (
-        <div className="history-list">
+        <div className={styles.list}>
           {entries.map((entry) => (
-            <div className="history-row" key={entry.id}>
-              <div className="history-title">
-                <div className="t">{entry.titulo}</div>
-                {entry.autor && <div className="a">{entry.autor}</div>}
+            <div className={styles.row} key={entry.id}>
+              <div className={styles.title}>
+                <div className={styles.bookTitle}>{entry.titulo}</div>
+                {entry.autor && <div className={styles.author}>{entry.autor}</div>}
               </div>
 
-              <select
-                className="status-select"
-                value={entry.status}
-                onChange={(e) => updateStatus(entry, e.target.value)}
-              >
-                {Object.entries(STATUS_LABELS).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
+              <div className={styles.controls}>
+                <select
+                  className={styles.statusSelect}
+                  value={entry.status}
+                  aria-label={`Status de ${entry.titulo}`}
+                  onChange={(e) =>
+                    atualizar.mutate({ id: entry.id, changes: { status: e.target.value } })
+                  }
+                >
+                  {Object.entries(STATUS_LABELS).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
 
-              <div className="feedback-buttons">
-                {FEEDBACK_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.value}
-                    className={
-                      "feedback-btn" +
-                      (entry.feedback === opt.value ? " selected" : "")
-                    }
-                    title={opt.label}
-                    onClick={() => updateFeedback(entry, opt.value)}
-                  >
-                    {opt.icon}
-                  </button>
-                ))}
+                <div className={styles.feedbackButtons} role="group" aria-label="O que achou?">
+                  {FEEDBACK_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      className={
+                        styles.feedbackBtn +
+                        (entry.feedback === opt.value ? ` ${styles.selected}` : "") +
+                        (opt.value === "nao_gostou" ? ` ${styles.negative}` : "")
+                      }
+                      title={opt.label}
+                      aria-label={opt.label}
+                      aria-pressed={entry.feedback === opt.value}
+                      onClick={() => updateFeedback(entry, opt.value)}
+                    >
+                      <opt.icon size={16} aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  className="link-remove"
+                  onClick={() => remover.mutate(entry.id)}
+                  disabled={remover.isPending}
+                >
+                  remover
+                </button>
               </div>
-
-              <button className="pref-remove" onClick={() => remove(entry)}>
-                remover
-              </button>
             </div>
           ))}
         </div>

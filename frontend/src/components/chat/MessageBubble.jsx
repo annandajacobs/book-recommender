@@ -1,12 +1,25 @@
-export function SystemBubble({ label = "Estante", children }) {
+import { Check } from "lucide-react";
+import Logo from "../Logo";
+import styles from "./MessageBubble.module.css";
+
+// Avatar do sistema. Em mensagens seguidas (`continued`), só reserva o espaço
+// para manter o alinhamento, sem repetir o ícone.
+function Avatar({ continued }) {
+  if (continued) return <span className={styles.avatarSpacer} aria-hidden="true" />;
   return (
-    <div className="msg system">
-      <span className="msg-avatar" aria-hidden="true">
-        E
-      </span>
-      <div className="msg-body">
-        <div className="msg-label">{label}</div>
-        <div className="msg-bubble">{children}</div>
+    <span className={styles.avatar} aria-hidden="true">
+      <Logo size={16} />
+    </span>
+  );
+}
+
+export function SystemBubble({ label, continued = false, children }) {
+  return (
+    <div className={`${styles.msg} ${continued ? styles.continued : ""}`}>
+      <Avatar continued={continued} />
+      <div className={styles.body}>
+        {label && <div className={styles.label}>{label}</div>}
+        <div className={styles.bubble}>{children}</div>
       </div>
     </div>
   );
@@ -14,84 +27,83 @@ export function SystemBubble({ label = "Estante", children }) {
 
 export function UserBubble({ children }) {
   return (
-    <div className="msg user">
-      <div className="msg-body">
-        <div className="msg-bubble">{children}</div>
+    <div className={`${styles.msg} ${styles.user}`}>
+      <div className={styles.body}>
+        <div className={styles.bubble}>{children}</div>
       </div>
-      <span className="msg-avatar user" aria-hidden="true">
-        Você
-      </span>
     </div>
   );
 }
 
-// Rich/structured content (book list, forms) — rendered under the system
-// avatar without a second layer of bubble chrome, so cards keep their own
-// styling instead of a box-inside-a-box.
-export function SystemContent({ label, children }) {
+export function ErrorBubble({ continued, children }) {
   return (
-    <div className="msg system">
-      <span className="msg-avatar" aria-hidden="true">
-        E
-      </span>
-      <div className="msg-body msg-body-wide">
-        {label && <div className="msg-label">{label}</div>}
+    <SystemBubble continued={continued}>
+      <span className={styles.error}>{children}</span>
+    </SystemBubble>
+  );
+}
+
+// Conteúdo estruturado (lista de livros, contexto): fica sob o avatar do
+// sistema sem a moldura de balão, para os cards manterem o próprio estilo.
+export function SystemContent({ label, continued = false, children }) {
+  return (
+    <div className={`${styles.msg} ${continued ? styles.continued : ""}`}>
+      <Avatar continued={continued} />
+      <div className={`${styles.body} ${styles.bodyWide}`}>
+        {label && <div className={styles.label}>{label}</div>}
         {children}
       </div>
     </div>
   );
 }
 
-export function TypingBubble({ label = "Pensando…" }) {
+function Typing({ label }) {
   return (
-    <div className="msg system">
-      <span className="msg-avatar" aria-hidden="true">
-        E
+    <div className={styles.typing}>
+      <span className={styles.typingDots} aria-hidden="true">
+        <span />
+        <span />
+        <span />
       </span>
-      <div className="msg-body">
-        <div className="msg-bubble typing-bubble">
-          <span className="typing-dots" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-          </span>
-          <span className="typing-label">{label}</span>
+      <span className={styles.typingLabel}>{label}</span>
+    </div>
+  );
+}
+
+export function TypingBubble({ label = "Pensando…", continued }) {
+  return (
+    <div className={`${styles.msg} ${continued ? styles.continued : ""}`}>
+      <Avatar continued={continued} />
+      <div className={styles.body}>
+        <div className={`${styles.bubble} ${styles.quiet}`} role="status">
+          <Typing label={label} />
         </div>
       </div>
     </div>
   );
 }
 
-// Progresso do agente: etapas concluídas com ✓ e a atual com os pontinhos.
-export function ProgressBubble({ steps, label = "Começando…" }) {
+// Progresso do agente: etapas concluídas com um check e a atual com os pontinhos.
+export function ProgressBubble({ steps, label = "Começando…", continued }) {
   const atual = steps.length > 0 ? steps[steps.length - 1] : label;
   const concluidas = steps.slice(0, -1);
 
   return (
-    <div className="msg system">
-      <span className="msg-avatar" aria-hidden="true">
-        E
-      </span>
-      <div className="msg-body">
-        <div className="msg-bubble progress-bubble" role="status" aria-live="polite">
+    <div className={`${styles.msg} ${continued ? styles.continued : ""}`}>
+      <Avatar continued={continued} />
+      <div className={styles.body}>
+        <div className={`${styles.bubble} ${styles.quiet} ${styles.progress}`} role="status">
           {concluidas.length > 0 && (
-            <ul className="progress-steps">
+            <ul className={styles.progressSteps}>
               {concluidas.map((passo, i) => (
                 <li key={i}>
-                  <span className="progress-check" aria-hidden="true">✓</span>
+                  <Check className={styles.progressCheck} size={14} aria-hidden="true" />
                   {passo}
                 </li>
               ))}
             </ul>
           )}
-          <div className="typing-bubble">
-            <span className="typing-dots" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </span>
-            <span className="typing-label">{atual}</span>
-          </div>
+          <Typing label={atual} />
         </div>
       </div>
     </div>

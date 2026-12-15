@@ -1,0 +1,56 @@
+/* ---------------------------------------------------------------
+   Estante — design tokens
+   Paper-and-book-cloth palette. Fraunces for the editorial voice,
+   Inter for interface text, Plex Mono for anything that is data
+   (scores, dates, ids) — the numbers get a distinct register from
+   the prose, the way a library call number sits apart from a title.
+----------------------------------------------------------------- */
+
+:root {
+  --bg: #f4f5f0;
+  --bg-raised: #ffffff;
+  --ink: #14181c;
+  --ink-soft: #565c55;
+  --ink-faint: #8a8f85;
+  --border: #dedcd2;
+  --border-strong: #c7c4b6;
+
+  --accent: #2e4034;       /* book-cloth green */
+  --accent-ink: #1c2921;
+  --accent-soft: #e4e9e2;
+  --gold: #a97a2f;         /* foil-stamp gold, used sparingly */
+  --gold-soft: #f1e6d3;
+  --danger: #93392f;
+
+  --font-display: "Fraunces", "Iowan Old Style", serif;
+  --font-body: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+
+  --radius: 3px;
+  --radius-lg: 8px;
+  --max-width: 860px;
+
+  /* Sombras quentes e curtas, como papel sobre papel. */
+  --shadow-sm: 0 1px 2px rgba(40, 36, 20, 0.06);
+  --shadow-md: 0 1px 2px rgba(40, 36, 20, 0.05), 0 6px 18px -8px rgba(40, 36, 20, 0.16);
+  --shadow-book: 1px 1px 0 rgba(0, 0, 0, 0.08), 3px 5px 12px -4px rgba(30, 26, 12, 0.35);
+
+  /* Tecidos de encadernação para as capas geradas (livro sem imagem). */
+  --cloth-1: #2e4034;
+  --cloth-2: #6b2d2a;
+  --cloth-3: #26364f;
+  --cloth-4: #7a5a22;
+  --cloth-5: #4a3b52;
+  --cloth-6: #3d5a5a;
+
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}

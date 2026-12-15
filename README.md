@@ -115,8 +115,9 @@ evitar quebra de pipeline.
 
 ## Frontend
 
-**Stack:** React 18 + Vite, `react-router-dom` para rotas, sem framework de
-CSS (design tokens próprios via custom properties).
+**Stack:** React 18 + Vite, `react-router-dom` para rotas, TanStack Query
+para os dados da API, CSS Modules com design tokens (sem framework de CSS),
+ícones do `lucide-react`, ESLint e Vitest.
 
 ### Rodando localmente
 
@@ -133,19 +134,42 @@ Abre em `http://localhost:5173`.
 
 ```
 src/
-  api/client.js          # wrapper de fetch + autenticação (Bearer token)
-  context/AuthContext     # estado de sessão (login/registro/logout)
+  api/
+    client.js             # fetch + autenticação (Bearer) + leitura do stream SSE
+    queries.js            # TanStack Query: chaves de cache, queries e mutações
+  context/                # sessão (login/registro/logout; limpa o cache ao trocar de conta)
+  hooks/
+    useRecommendationChat # fluxo da conversa: objetivo, ajuste, gênero, busca, feedback
+    useThread             # mensagens da conversa (useReducer)
   components/
     Layout, BookCard, Loader, EmptyState, ProtectedRoute
-    chat/                 # MessageBubble, ChatComposer — bolhas e input da conversa
+    chat/                 # ChatMessage (uma por tipo), MessageBubble, ChatComposer
   pages/
     LoginPage / RegisterPage
-    RecommendationsPage    # "Conversa" — tela principal, fluxo conversacional
-    GoalsPage               # "Meus pedidos" — histórico de objetivos já pedidos
-    PreferencesPage          # pesos por gênero
-    HistoryPage               # status de leitura dos livros marcados
-  index.css                 # design system (tokens, bolhas de chat, componentes)
+    RecommendationsPage   # "Conversa" — tela principal, só renderiza o hook
+    GoalsPage             # "Meus pedidos" — objetivos já pedidos
+    PreferencesPage       # pesos por gênero
+    HistoryPage           # status de leitura dos livros marcados
+  lib/                    # funções puras (links, capas, texto do pipeline)
+  styles/
+    tokens.css            # design tokens (cores, fontes, espaçamentos)
+    base.css              # reset, tipografia e primitivos globais (.btn, .field…)
 ```
+
+Cada componente e página tem o próprio `*.module.css` (CSS Modules). Os
+testes (`*.test.js[x]`) ficam ao lado do código.
+
+### Scripts
+
+```bash
+npm run dev      # servidor de desenvolvimento
+npm run lint     # ESLint
+npm test         # Vitest + Testing Library
+npm run build    # build de produção
+```
+
+A CI (`.github/workflows/frontend-ci.yml`) roda lint, testes e build a cada
+push que mexe no frontend.
 
 ### Como funciona a interface conversacional
 
@@ -162,13 +186,24 @@ O texto digitado pode ser enviado em dois modos:
 
 Objetivos antigos ficam disponíveis em **Meus pedidos**, de onde dá para
 retomar qualquer um deles ("Retomar e buscar recomendações"), reativando-o
-e disparando a busca na hora.
+e disparando a busca na hora. Só um objetivo fica ativo por vez, e quem garante isso é o
+backend: criar um objetivo ou chamar `POST /api/v1/goals/{id}/ativar`
+desativa os demais.
+
+Ao reabrir a conversa, ela mostra a última rodada do objetivo ativo. Uma
+busca em andamento pode ser cancelada ("Cancelar busca").
 
 ### Design
 
 Paleta de papel e capa de livro (verde pano de encadernação, dourado de
 folha de rosto), tipografia Fraunces (display) + Inter (corpo) + IBM Plex
-Mono (dados: scores, ids, datas). Tokens centralizados em `src/index.css`.
+Mono (dados: scores, ids, datas). Tokens centralizados em `src/styles/tokens.css`.
+
+Livros sem capa no Google Books ganham uma capa de pano gerada
+(`BookCover`), com a cor escolhida de forma estável pelo título. A marca
+(três livros numa prateleira) está em `components/Logo.jsx` e em
+`public/favicon.svg`. O layout se adapta a telas estreitas (a partir de
+~760px a navegação vira uma linha rolável).
 
 ## Qualidade do recomendador
 
@@ -240,7 +275,5 @@ custo/tokens e das ressalvas de cada métrica.
 
 - Validação/normalização de gênero (lista conhecida + confirmação para
   texto fora do padrão).
-- Regra de "objetivo ativo único" garantida no backend, não só no
-  frontend.
 - Deixar o agente decidir também entre objetivo e gênero, dispensando o
   seletor de modo do composer.

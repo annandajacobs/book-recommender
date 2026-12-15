@@ -1,5 +1,7 @@
 import { NavLink, Outlet } from "react-router-dom";
-import { useAuth } from "../context/AuthContext";
+import { useAuth } from "../context/auth-context";
+import styles from "./Layout.module.css";
+import Logo from "./Logo";
 
 const NAV_ITEMS = [
   { to: "/recomendacoes", label: "Conversa" },
@@ -12,34 +14,37 @@ export default function Layout() {
   const { user, logout } = useAuth();
 
   return (
-    <div className="shell">
-      <header className="topbar">
-        <div className="topbar-inner">
-          <div style={{ display: "flex", alignItems: "center", gap: 40 }}>
-            <span className="wordmark">Book Recommender</span>
-            <nav className="nav">
-              {NAV_ITEMS.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  className={({ isActive }) =>
-                    "nav-link" + (isActive ? " active" : "")
-                  }
-                >
-                  {item.label}
-                </NavLink>
-              ))}
-            </nav>
-          </div>
-          <div className="nav-user">
-            {user && <span className="nav-email">{user.email}</span>}
-            <button className="logout-btn" onClick={logout}>
+    <div className={styles.shell}>
+      <header className={styles.topbar}>
+        <div className={styles.topbarInner}>
+          <NavLink to="/recomendacoes" className={styles.wordmark}>
+            <Logo className={styles.logo} />
+            <span>Book Recommender</span>
+          </NavLink>
+          <nav className={styles.nav} aria-label="Principal">
+            {NAV_ITEMS.map((item) => (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                className={({ isActive }) => styles.navLink + (isActive ? ` ${styles.active}` : "")}
+              >
+                {item.label}
+              </NavLink>
+            ))}
+          </nav>
+          <div className={styles.navUser}>
+            {user && (
+              <span className={styles.navEmail} title={user.email}>
+                {user.email}
+              </span>
+            )}
+            <button className={styles.logoutBtn} onClick={logout}>
               Sair
             </button>
           </div>
         </div>
       </header>
-      <main className="main">
+      <main className={styles.main}>
         <Outlet />
       </main>
     </div>

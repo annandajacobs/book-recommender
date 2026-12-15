@@ -14,9 +14,10 @@ export function clearToken() {
   localStorage.removeItem(TOKEN_KEY);
 }
 
-class ApiError extends Error {
+export class ApiError extends Error {
   constructor(message, status) {
     super(message);
+    this.name = "ApiError";
     this.status = status;
   }
 }
@@ -78,6 +79,26 @@ async function request(path, { method = "GET", body, auth = true, signal } = {})
   }
 }
 
+// Divide um buffer SSE em eventos completos ({ event, data }) e devolve o
+// que sobrou (um evento ainda incompleto).
+export function parseSseBuffer(buffer) {
+  const eventos = [];
+  let fim;
+  while ((fim = buffer.indexOf("\n\n")) !== -1) {
+    const bloco = buffer.slice(0, fim);
+    buffer = buffer.slice(fim + 2);
+
+    let event = "message";
+    let data = "";
+    for (const linha of bloco.split("\n")) {
+      if (linha.startsWith("event:")) event = linha.slice(6).trim();
+      else if (linha.startsWith("data:")) data += linha.slice(5).trim();
+    }
+    if (data) eventos.push({ event, data: JSON.parse(data) });
+  }
+  return { eventos, resto: buffer };
+}
+
 // Lê uma resposta Server-Sent Events via fetch (o EventSource do navegador
 // só faz GET e não envia o header de autenticação). Chama onEvent para cada
 // evento recebido: { event, data }.
@@ -104,27 +125,15 @@ async function streamRequest(path, { body, onEvent, signal }) {
   for (;;) {
     const { value, done } = await reader.read();
     if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    let fim;
-    while ((fim = buffer.indexOf("\n\n")) !== -1) {
-      const bloco = buffer.slice(0, fim);
-      buffer = buffer.slice(fim + 2);
-
-      let event = "message";
-      let data = "";
-      for (const linha of bloco.split("\n")) {
-        if (linha.startsWith("event:")) event = linha.slice(6).trim();
-        else if (linha.startsWith("data:")) data += linha.slice(5).trim();
-      }
-      if (data) onEvent({ event, data: JSON.parse(data) });
-    }
+    const { eventos, resto } = parseSseBuffer(buffer + decoder.decode(value, { stream: true }));
+    buffer = resto;
+    eventos.forEach(onEvent);
   }
 }
 
 // Gera recomendações acompanhando cada etapa do agente.
 // onProgress recebe { etapa, mensagem }; resolve com o resultado final.
-async function streamRecommendations(goalId, onProgress, signal) {
+export async function streamRecommendations(goalId, onProgress, signal) {
   const path = "/api/v1/recommendations/stream";
   let resultado = null;
 
@@ -156,6 +165,8 @@ export const api = {
   createGoal: (payload) => request("/api/v1/goals/", { method: "POST", body: payload }),
   updateGoal: (id, payload) =>
     request(`/api/v1/goals/${id}`, { method: "PATCH", body: payload }),
+  // Torna o objetivo o único ativo (o backend desativa os demais).
+  activateGoal: (id) => request(`/api/v1/goals/${id}/ativar`, { method: "POST" }),
   deleteGoal: (id) => request(`/api/v1/goals/${id}`, { method: "DELETE" }),
   // Ajustes: refinamentos do objetivo feitos na conversa ("mais curto"...).
   addRefinement: (goalId, payload) =>
@@ -179,14 +190,8 @@ export const api = {
       body: { texto, modo, goal_id: goalId ?? null },
     }),
 
+  // Gera e salva uma nova rodada, transmitindo o progresso de cada etapa.
   streamRecommendations,
-  // POST: cada chamada gera e salva uma nova rodada de recomendações.
-  getRecommendations: (goalId, signal) =>
-    request("/api/v1/recommendations/", {
-      method: "POST",
-      body: { goal_id: goalId ?? null },
-      signal,
-    }),
   listRecommendationHistory: (goalId) =>
     request(`/api/v1/recommendations/historico${goalId ? `?goal_id=${goalId}` : ""}`),
   setRecommendationFeedback: (itemId, feedback) =>
@@ -207,4 +212,3 @@ export const api = {
     request(`/api/v1/reading-history/${id}`, { method: "DELETE" }),
 };
 
-export { ApiError };

@@ -1,0 +1,21 @@
+.emptyState {
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  padding: var(--space-7) var(--space-5);
+  text-align: center;
+  color: var(--ink-soft);
+}
+
+.emptyState h3 {
+  margin-bottom: var(--space-2);
+}
+
+.emptyState p {
+  font-size: 13px;
+  max-width: 40ch;
+  margin: 0 auto;
+}
+
+.action {
+  margin-top: var(--space-4);
+}

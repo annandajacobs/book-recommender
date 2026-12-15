@@ -1,44 +1,31 @@
-import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
-import Loader from "../components/Loader";
+import { queryKeys, useGoals, useInvalidatingMutation } from "../api/queries";
 import EmptyState from "../components/EmptyState";
+import Loader from "../components/Loader";
+import styles from "./GoalsPage.module.css";
 
-const NIVEL_LABELS = [
-  { value: "iniciante", label: "Iniciante" },
-  { value: "intermediario", label: "Intermediário" },
-  { value: "avancado", label: "Avançado" },
-];
+const NIVEL_LABELS = {
+  iniciante: "Iniciante",
+  intermediario: "Intermediário",
+  avancado: "Avançado",
+};
+
+function maisRecentesPrimeiro(goals) {
+  return [...goals].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+}
 
 export default function GoalsPage() {
   const navigate = useNavigate();
-  const [goals, setGoals] = useState(null);
-  const [error, setError] = useState(null);
-
-  async function load() {
-    try {
-      const data = await api.listGoals(false);
-      const sorted = [...data].sort(
-        (a, b) => new Date(b.created_at) - new Date(a.created_at)
-      );
-      setGoals(sorted);
-    } catch (err) {
-      setError(err.message);
-    }
-  }
-
-  useEffect(() => {
-    load();
-  }, []);
+  const goalsQuery = useGoals(false);
+  const remover = useInvalidatingMutation(api.deleteGoal, [queryKeys.allGoals]);
 
   function handleResume(goal) {
     navigate("/recomendacoes", { state: { resumeGoalId: goal.id } });
   }
 
-  async function remove(goal) {
-    await api.deleteGoal(goal.id);
-    await load();
-  }
+  const erro = goalsQuery.error ?? remover.error;
+  const goals = goalsQuery.data ? maisRecentesPrimeiro(goalsQuery.data) : null;
 
   return (
     <div>
@@ -46,43 +33,50 @@ export default function GoalsPage() {
         <div className="page-eyebrow">O que você já pediu</div>
         <h1>Meus pedidos</h1>
         <p>
-          Todos os seus objetivos de leitura ficam registrados aqui. Retome qualquer um deles para buscar recomendações de novo - para pedir algo novo, é só acessar o chat novamente.
+          Todos os seus objetivos de leitura ficam registrados aqui. Retome qualquer um deles para
+          buscar recomendações de novo. Para pedir algo novo, é só acessar o chat novamente.
         </p>
       </div>
 
-      {error && <div className="error-banner">{error}</div>}
+      {erro && <div className="error-banner">{erro.message}</div>}
 
-      {goals === null ? (
+      {goalsQuery.isPending ? (
         <Loader label="Carregando objetivos…" />
-      ) : goals.length === 0 ? (
+      ) : !goals ? null : goals.length === 0 ? (
         <EmptyState
-          title="Nenhum solicitação de recomendação de leitura ainda"
+          title="Nenhum pedido de recomendação ainda"
           description="Vá até o chat e conte o que você quer ler para começar."
         />
       ) : (
-        <div className="goal-history-list">
+        <div className={styles.list}>
           {goals.map((goal) => (
-            <div className="goal-history-row" key={goal.id}>
-              <div className="goal-history-main">
-                <span className="goal-history-text">{goal.objetivo}</span>
-                <div className="goal-history-meta">
-                  <span>{NIVEL_LABELS.find(
-                    (nivel) => nivel.value === goal.nivel_conhecimento
-                  )?.label}</span>
-                  <span>.</span>
+            <div className={`${styles.row} ${goal.ativo ? styles.isActive : ""}`} key={goal.id}>
+              <div className={styles.main}>
+                <span className={styles.text}>{goal.objetivo}</span>
+                <div className={styles.meta}>
+                  {goal.ativo && <span className={styles.badge}>ativo</span>}
+                  <span>{NIVEL_LABELS[goal.nivel_conhecimento]}</span>
+                  <span aria-hidden="true">·</span>
                   <span>{new Date(goal.created_at).toLocaleDateString("pt-BR")}</span>
+                  {goal.ajustes?.length > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {goal.ajustes.length} {goal.ajustes.length === 1 ? "ajuste" : "ajustes"}
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
-              <div className="goal-history-status">
-                <span className={"goal-history-badge" + (goal.ativo ? "" : " is-inactive")}>
-                  {goal.ativo ? "ativo" : "inativo"}
-                </span>
-              </div>
-              <div className="goal-history-actions">
-                <button className="btn-secondary btn" onClick={() => handleResume(goal)}>
-                  Retomar e buscar recomendações
+              <div className={styles.actions}>
+                <button className="btn btn-secondary" onClick={() => handleResume(goal)}>
+                  {goal.ativo ? "Buscar recomendações" : "Retomar"}
                 </button>
-                <button className="pref-remove" onClick={() => remove(goal)}>
+                <button
+                  className="link-remove"
+                  onClick={() => remover.mutate(goal.id)}
+                  disabled={remover.isPending}
+                >
                   remover
                 </button>
               </div>
