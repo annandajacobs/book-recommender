@@ -1,297 +1,296 @@
 # Book Recommender
 
-Sistema de recomendação de leitura que utiliza um LLM para descoberta semântica de candidatos e o Google Books para validação de existência e metadados. A aplicação possui uma interface conversacional em React para coletar objetivos e preferências de leitura.
+Recomendador de leitura conversacional. A pessoa conta o que quer ler em
+linguagem natural e um agente sugere livros: um LLM (Gemini) **descobre**
+candidatos, o Google Books **confirma** que eles existem e regras
+determinísticas **ranqueiam** o resultado.
 
-O sistema descobre e valida sugestões de livros, combinando um
-LLM (descoberta semântica) com o catálogo do Google Books, com um fallback por palavras-chave quando a descoberta semântica não retorna nada.
+![Tela de conversa com a última rodada de recomendações](docs/images/conversa.png)
 
-Monorepo com duas partes:
+| Ajuste na conversa | Meus pedidos | Celular |
+|---|---|---|
+| ![Mensagem tratada como ajuste do pedido](docs/images/ajuste.png) | ![Lista de objetivos de leitura](docs/images/meus-pedidos.png) | ![Conversa numa tela estreita](docs/images/mobile-conversa.png) |
 
-```
-book-recommender/
-  backend/    # API REST (FastAPI + SQLAlchemy)
-  frontend/   # SPA em React (Vite) — interface conversacional para o recomendador
-```
+> As capturas usam dados de exemplo.
 
-## Como funciona, em resumo
+**Stack:** FastAPI · SQLAlchemy · Alembic · PostgreSQL · LangGraph · Gemini
+(ou Ollama) · Google Books API · React 18 · Vite · TanStack Query · CSS Modules
 
-1. O usuário se cadastra/loga (`/api/v1/auth`).
-2. Conta um **objetivo de leitura** (ex.: "aprender python", "ler um romance
-   envolvente") e, opcionalmente, o **nível de conhecimento** no assunto.
-3. Pode adicionar **preferências de gênero** (peso por gênero) para refinar
-   os resultados.
-4. O backend utiliza o contexto do usuário para **descobrir candidatos** semanticamente via LLM. Os candidatos são então **validados** contra
-   o Google Books (existe? dados batem?) e
-   **ranqueados** por regras determinísticas (`POST /api/v1/recommendations/`).
-   As etapas são orquestradas como um grafo LangGraph
-   (`services/recommendation_graph.py`), e `POST /api/v1/recommendations/stream`
-   transmite o progresso de cada uma (Server-Sent Events) para o chat.
-   Cada rodada é salva (`GET /api/v1/recommendations/historico`), e livros
-   já recomendados para o mesmo objetivo não se repetem.
-5. Cada livro recomendado recebe **feedback** ("me interessa", "não é pra
-   mim", "já li" — `PATCH /api/v1/recommendations/itens/{id}`), que entra
-   no perfil usado nas próximas descobertas.
-6. A conversa tem **memória**: com um objetivo em andamento, cada nova
-   mensagem é classificada pelo agente como **ajuste** desse objetivo
-   ("mais curto", "sem ser do Tolkien", "gostei do segundo") ou como
-   **pedido novo**. Ajustes são reescritos de forma autossuficiente (o
-   agente resolve "o segundo" pelo título da última rodada e "mais curto"
-   por um número de páginas), salvos em `/api/v1/goals/{id}/ajustes` e
-   considerados na descoberta e na avaliação das próximas rodadas.
-7. Livros aceitos podem ser marcados no **histórico de leitura**
-   (`/api/v1/reading-history`), com status (lendo, lido, etc.).
+## Sumário
 
-No frontend, o fluxo de recomendação é apresentado por meio de uma interface conversacional (ver seção [Frontend](#frontend) abaixo). A API permanece REST e recebe operações estruturadas, como criação de objetivos e preferências. O LLM é utilizado no backend para interpretar as mensagens (`POST /api/v1/intent/interpret`), para a descoberta semântica dos livros e para avaliar os candidatos.
+- [Arquitetura](#arquitetura)
+- [Pipeline de recomendação](#pipeline-de-recomendação)
+- [Conversa com memória](#conversa-com-memória)
+- [Modelo de dados](#modelo-de-dados)
+- [Rodando localmente](#rodando-localmente)
+- [Qualidade do recomendador (evals)](#qualidade-do-recomendador-evals)
+- [Limitações e próximos passos](#limitações-e-próximos-passos)
 
-## Backend
+## Arquitetura
 
-**Stack:** FastAPI, SQLAlchemy (ORM), Pydantic (schemas de entrada/saída),
-`uv` como gerenciador de pacotes/ambiente, `ruff` para lint.
+```mermaid
+flowchart LR
+    subgraph FE["Frontend · React + Vite"]
+        UI["Páginas<br/>Conversa · Meus pedidos<br/>Preferências · Histórico"]
+        Hook["useRecommendationChat"]
+        Q["TanStack Query<br/>(cache da API)"]
+    end
 
-### Estrutura (`backend/api/`)
+    subgraph BE["Backend · FastAPI"]
+        R["routers<br/>auth · goals · preferences<br/>intent · recommendations<br/>reading-history"]
+        S["services<br/>intenção + grafo LangGraph"]
+        D["domain<br/>score determinístico"]
+        I["infrastructure<br/>clientes LLM e Google Books"]
+    end
 
-```
-api/
-  database/                 # engine, Base, sessão
-  models/                   # User, UserGoal, UserPreference, ReadingHistory
-  schemas/                  # contratos Pydantic (request/response)
-  domain/
-    scoring.py               # ranqueamento dos candidatos
-  filters/
-    candidate_filter.py      # filtragem de candidatos do LLM
-  infrastructure/
-    llm/                     # prompts de descoberta, validação da saída do LLM
-    google_books/            # client, query builder, validação de metadados
-  services/
-    recommendation_graph.py    # grafo LangGraph: etapas, desvios e estado
-    recommendation_service.py  # etapas do grafo, contexto do leitor e persistência
-  routers/                  # auth, goals, preferences, recommendations, reading-history
-main.py                     # app FastAPI, CORS, registro de routers
+    DB[("PostgreSQL")]
+    LLM["Gemini<br/>(ou Ollama local)"]
+    GB["Google Books API"]
+
+    UI --> Hook --> Q
+    Q -- "REST (JWT)" --> R
+    Hook -- "SSE: progresso" --> R
+    R --> S
+    S --> D
+    S --> I
+    I --> LLM
+    I --> GB
+    S --> DB
 ```
 
-### Rodando localmente
+Cada camada do backend tem um papel:
 
-> Confirme estes comandos contra o `pyproject.toml` / scripts do projeto —
-> assumindo o padrão `uv` + `uvicorn`:
+| Camada | Papel |
+|---|---|
+| `routers` + `schemas` | HTTP, autenticação JWT e contratos Pydantic de entrada e saída |
+| `services` | Regras de negócio e orquestração do pipeline (`recommendation_graph.py`) |
+| `domain` | Score dos candidatos, sem I/O nem LLM, fácil de testar |
+| `infrastructure` | Clientes do LLM (prompts, saída estruturada) e do Google Books |
+| `models` + Alembic | Tabelas e migrations versionadas |
+
+## Pipeline de recomendação
+
+As etapas são nós de um grafo LangGraph. Quando uma etapa falha, o grafo
+desvia para um plano B em vez de devolver erro:
+
+```mermaid
+flowchart LR
+    START(( )) --> descobrir
+    descobrir -- "candidatos" --> validar
+    descobrir -- "LLM falhou" --> legado
+    validar -- "sobrou algum" --> pontuar
+    validar -- "nenhum confirmado" --> legado
+    legado["buscar_legado<br/>(palavras-chave)"] --> pontuar
+    pontuar --> avaliar
+    avaliar -- "aprovado" --> FIM(( ))
+    avaliar -- "LLM falhou" --> fallback["fallback_score"] --> FIM
+    avaliar -. "rejeitou tudo<br/>(só vindo da descoberta)" .-> legado
+```
+
+| Etapa | O que faz | Usa LLM? |
+|---|---|---|
+| **descobrir** | Sugere candidatos (título, autor, gêneros) a partir do objetivo, do perfil e dos ajustes, com saída estruturada | Sim |
+| **validar** | Procura cada candidato no Google Books e compara título e autor por similaridade. Tira o que já foi lido ou recomendado | Não |
+| **buscar_legado** | Plano B da busca: palavras-chave no Google Books | Só para gerar as palavras |
+| **pontuar** | Score determinístico: idioma, gêneros preferidos (com peso) e avaliações | Não |
+| **avaliar** | Lê as descrições dos mais bem pontuados, escolhe 3 e justifica (uma única chamada para todos) | Sim |
+| **fallback_score** | Plano B da avaliação: usa os 3 de maior score | Não |
+
+A validação decide se o livro pode ser mostrado:
+
+```mermaid
+flowchart LR
+    C["Candidato do LLM"] --> B{"Melhor resultado<br/>no Google Books"}
+    B -- "título ≥ 0,82 e autor ≥ 0,65" --> V["validado"]
+    B -- "título ≥ 0,5" --> U["incerto<br/>(aparece como 'a confirmar')"]
+    B -- "abaixo disso" --> X["descartado"]
+```
+
+Cada etapa emite um aviso de progresso, que
+`POST /api/v1/recommendations/stream` envia ao chat por Server-Sent Events.
+Cada rodada é salva, e livros já recomendados para o mesmo objetivo não se
+repetem.
+
+## Conversa com memória
+
+Com um objetivo em andamento, o agente decide se a mensagem **ajusta** o
+pedido atual ou abre um **pedido novo**:
+
+```mermaid
+sequenceDiagram
+    actor U as Leitor
+    participant F as Frontend
+    participant API as FastAPI
+    participant LLM as Gemini
+
+    U->>F: "algo mais curto, até 300 páginas"
+    F->>API: POST /intent/interpret
+    API->>LLM: classificar com o contexto da última rodada
+    LLM-->>API: ajuste: "livros com no máximo 300 páginas"
+    API-->>F: tipo = ajuste
+    F->>API: POST /goals/{id}/ajustes
+    F->>API: POST /recommendations/stream
+    loop cada etapa do grafo
+        API-->>F: event: progresso
+    end
+    API-->>F: event: resultado (3 livros)
+    F-->>U: ajuste entendido + livros<br/>("Não, é um pedido novo" desfaz)
+```
+
+O ajuste é reescrito de forma autossuficiente ("gostei do segundo" vira o
+título do livro; "mais curto" vira um número de páginas), fica salvo e
+entra na descoberta e na avaliação das rodadas seguintes.
+
+O feedback em cada livro ("me interessa", "não é pra mim", "já li") e o
+histórico de leitura também entram no perfil das próximas buscas.
+
+## Modelo de dados
+
+```mermaid
+erDiagram
+    users ||--o{ user_goals : tem
+    users ||--o{ user_preferences : tem
+    users ||--o{ reading_history : tem
+    user_goals ||--o{ goal_refinements : "ajustes"
+    user_goals ||--o{ recommendation_runs : "rodadas"
+    recommendation_runs ||--|{ recommended_items : contém
+
+    users {
+        int id
+        string email
+        string idioma_preferido
+    }
+    user_goals {
+        int id
+        string objetivo
+        enum nivel_conhecimento
+        bool ativo "só um ativo por usuário"
+    }
+    user_preferences {
+        string genero
+        float peso "0 a 1"
+    }
+    goal_refinements {
+        string texto_original
+        string ajuste
+    }
+    recommendation_runs {
+        string pipeline "descoberta ou legado"
+        bool fallback_usado
+        json ajustes
+    }
+    recommended_items {
+        string book_id
+        int posicao
+        float score_deterministico
+        string status_validacao
+        enum feedback
+    }
+    reading_history {
+        string book_id "único por usuário"
+        enum status
+        enum feedback
+    }
+```
+
+## Rodando localmente
 
 ```bash
+# banco
 docker compose up -d postgres
+
+# backend: http://localhost:8000 (docs em /docs)
 cd backend
 uv sync
-cp .env.example .env   # preencha as chaves necessárias (ver abaixo)
+cp .env.example .env          # GEMINI_API_KEY, GOOGLE_BOOKS_API_KEY, SECRET_KEY…
+uv run alembic upgrade head
 uv run uvicorn main:app --reload
-```
 
-API disponível em `http://localhost:8000` (docs interativos em
-`http://localhost:8000/docs`).
-
-### Variáveis de ambiente
-
-Ver `backend/.env.example` para a lista completa. Em linhas gerais, espere
-precisar configurar:
-- Conexão com o banco de dados
-- LLM: por padrão o Gemini (`LLM_PROVIDER=gemini`, `GEMINI_API_KEY`,
-  `GEMINI_MODEL`); para rodar com modelo local, `LLM_PROVIDER=ollama` +
-  `OLLAMA_BASE_URL`/`OLLAMA_MODEL` e `LLM_AVALIACAO_EM_LOTE=false`
-- Chave de API do Google Books (se exigida pelo endpoint usado)
-- Segredo/algoritmo de JWT para autenticação
-
-### CORS
-
-O frontend roda em `http://localhost:5173` por padrão. Confirme em
-`backend/main.py` que essa origem está liberada no `CORSMiddleware` antes
-de subir os dois juntos.
-
-### Lint
-
-```bash
-cd backend
-uv run ruff check .          # lint
-uv run ruff check . --fix    # corrige o que for automático (ex.: ordenação de imports)
-```
-
-O CI roda `uv run ruff check .` — rode localmente antes de commitar para
-evitar quebra de pipeline.
-
-## Frontend
-
-**Stack:** React 18 + Vite, `react-router-dom` para rotas, TanStack Query
-para os dados da API, CSS Modules com design tokens (sem framework de CSS),
-ícones do `lucide-react`, ESLint e Vitest.
-
-### Rodando localmente
-
-```bash
+# frontend: http://localhost:5173
 cd frontend
 npm install
-cp .env.example .env   # ajuste VITE_API_URL se a API não estiver em localhost:8000
+cp .env.example .env          # VITE_API_URL, se a API não estiver em localhost:8000
 npm run dev
 ```
 
-Abre em `http://localhost:5173`.
+Para usar um modelo local em vez do Gemini, configure `LLM_PROVIDER=ollama`,
+`OLLAMA_BASE_URL` e `OLLAMA_MODEL`. Com modelos pequenos, use também
+`LLM_AVALIACAO_EM_LOTE=false`.
 
-### Estrutura
+| | Backend | Frontend |
+|---|---|---|
+| Lint | `uv run ruff check .` | `npm run lint` |
+| Testes | `uv run pytest` (precisa de um Postgres de teste: apaga as tabelas) | `npm test` |
+| Build | — | `npm run build` |
 
-```
-src/
-  api/
-    client.js             # fetch + autenticação (Bearer) + leitura do stream SSE
-    queries.js            # TanStack Query: chaves de cache, queries e mutações
-  context/                # sessão (login/registro/logout; limpa o cache ao trocar de conta)
-  hooks/
-    useRecommendationChat # fluxo da conversa: objetivo, ajuste, gênero, busca, feedback
-    useThread             # mensagens da conversa (useReducer)
-  components/
-    Layout, BookCard, Loader, EmptyState, ProtectedRoute
-    chat/                 # ChatMessage (uma por tipo), MessageBubble, ChatComposer
-  pages/
-    LoginPage / RegisterPage
-    RecommendationsPage   # "Conversa" — tela principal, só renderiza o hook
-    GoalsPage             # "Meus pedidos" — objetivos já pedidos
-    PreferencesPage       # pesos por gênero
-    HistoryPage           # status de leitura dos livros marcados
-  lib/                    # funções puras (links, capas, texto do pipeline)
-  styles/
-    tokens.css            # design tokens (cores, fontes, espaçamentos)
-    base.css              # reset, tipografia e primitivos globais (.btn, .field…)
-```
+A CI roda o ruff no backend e lint, testes e build no frontend
+(`.github/workflows/frontend-ci.yml`). Detalhes do frontend estão em
+[frontend/README.md](frontend/README.md).
 
-Cada componente e página tem o próprio `*.module.css` (CSS Modules). Os
-testes (`*.test.js[x]`) ficam ao lado do código.
+## Qualidade do recomendador (evals)
 
-### Scripts
+Um script roda o pipeline real (Gemini + Google Books) em 8 objetivos de
+exemplo, incluindo uma entrada de ruído proposital. Ele mede o
+**comportamento** do pipeline, não se os livros são bons: não há gabarito
+de livros esperados.
 
-```bash
-npm run dev      # servidor de desenvolvimento
-npm run lint     # ESLint
-npm test         # Vitest + Testing Library
-npm run build    # build de produção
-```
-
-A CI (`.github/workflows/frontend-ci.yml`) roda lint, testes e build a cada
-push que mexe no frontend.
-
-### Como funciona a interface conversacional
-
-A tela principal utiliza uma interface conversacional para transformar a interação com o sistema de recomendação em uma sequência de mensagens. A conversa, porém, não é conduzida por um agente de IA: as ações disponíveis são determinadas pela interface e convertidas em chamadas à API REST.
-
-O texto digitado pode ser enviado em dois modos:
-- **Objetivo** (padrão): cria um novo objetivo de leitura e solicita
-  recomendações. Se já houver um objetivo em andamento, o agente pode
-  tratar a mensagem como um ajuste dele; a resposta mostra o ajuste
-  entendido, com o botão "Não, é um pedido novo" para desfazê-lo e criar
-  um objetivo com o texto como foi digitado.
-- **Gênero**: cria uma preferência de gênero e refaz a busca considerando
-  o gênero atual.
-
-Objetivos antigos ficam disponíveis em **Meus pedidos**, de onde dá para
-retomar qualquer um deles ("Retomar e buscar recomendações"), reativando-o
-e disparando a busca na hora. Só um objetivo fica ativo por vez, e quem garante isso é o
-backend: criar um objetivo ou chamar `POST /api/v1/goals/{id}/ativar`
-desativa os demais.
-
-Ao reabrir a conversa, ela mostra a última rodada do objetivo ativo. Uma
-busca em andamento pode ser cancelada ("Cancelar busca").
-
-### Design
-
-Paleta de papel e capa de livro (verde pano de encadernação, dourado de
-folha de rosto), tipografia Fraunces (display) + Inter (corpo) + IBM Plex
-Mono (dados: scores, ids, datas). Tokens centralizados em `src/styles/tokens.css`.
-
-Livros sem capa no Google Books ganham uma capa de pano gerada
-(`BookCover`), com a cor escolhida de forma estável pelo título. A marca
-(três livros numa prateleira) está em `components/Logo.jsx` e em
-`public/favicon.svg`. O layout se adapta a telas estreitas (a partir de
-~760px a navegação vira uma linha rolável).
-
-## Qualidade do recomendador
-
-Medimos métricas objetivas (completude, taxa de fallback, latência, taxa de
-recomendações com status "incerto") rodando o pipeline real contra um
-conjunto pequeno de objetivos de exemplo. **Isto não é um benchmark com
-gabarito de livros esperados** — validar se as recomendações são de fato
-boas (relevância de conteúdo) é o Grupo 2, ainda não implementado; o que
-temos hoje mede comportamento do pipeline (falha, completa, é rápido?),
-não qualidade editorial.
-
-### Modelo de linguagem
-
-O LLM padrão é o Gemini (`gemini-3.5-flash-lite`, via API do Google), com
-saída estruturada (schema Pydantic) e avaliação dos candidatos **em lote**
-— uma única chamada para todos, em vez de uma por candidato.
-
-O projeto também roda com um modelo local via Ollama (`LLM_PROVIDER=ollama`).
-A linha de base mais abaixo foi medida nesse modo, com `llama3.2:3b` em
-hardware sem GPU dedicada: modelo menor = mais falhas de reranking, mais
-fallback pra score determinístico e mais recomendações com status
-"incerto". Com modelos pequenos, use `LLM_AVALIACAO_EM_LOTE=false` (uma
-chamada por candidato), que eles seguem com mais consistência.
-
-### Última medição
-
-[evals/results/group1_2026-12-15.md](backend/evals/results/group1_2026-12-15.md)
-— commit `3ef46ac`, Gemini `gemini-3.5-flash-lite` (avaliação em lote),
-**n=5 execuções por objetivo** (8 objetivos, 40 execuções).
+**Última medição:** [2026-12-15](backend/evals/results/group1_2026-12-15.md),
+commit `3ef46ac`, `gemini-3.5-flash-lite`, 5 execuções por objetivo (40 no
+total).
 
 | Métrica | Valor |
 |---|---|
-| Completude média | 69.2% (77.1% sem a entrada de ruído) |
-| Taxa de fallback | 0.0% |
-| Uso do pipeline legado | 28.2% |
-| Recomendações "incerto" | 21.0% (17/81) |
-| Tempo p50 / p95 | 10.7s / 17.0s |
-| Tokens médios por execução (entrada / saída) | 3588 / 799 |
+| Completude (vagas de recomendação preenchidas) | 69,2% (77,1% sem a entrada de ruído) |
+| Fallback na avaliação | 0% |
+| Uso do pipeline legado | 28,2% |
+| Livros com validação "incerto" | 21,0% (17/81) |
+| Tempo p50 / p95 | 10,7 s / 17,0 s |
+| Tokens por execução (entrada / saída) | 3588 / 799 |
 
-Como ler esses números:
+```mermaid
+xychart-beta
+    title "Tempo mediano por busca (s)"
+    x-axis ["llama3.2:3b local (n=1)", "Gemini (n=1)", "Gemini (n=5)"]
+    y-axis "segundos" 0 --> 40
+    bar [38, 19.1, 10.7]
+```
 
-- A entrada de ruído proposital (`xn7q##…`) deve mesmo terminar sem
-  recomendações: ela puxa a completude média para baixo, e a única
-  execução com erro (1/40) foi ela, respondendo "nenhum livro encontrado".
-- Os pontos fracos estão em objetivos amplos ou de nicho: "ler um romance
-  envolvente" caiu no pipeline legado em 3 de 5 execuções (duas sem nenhuma
-  recomendação), e "biografia de um cientista" preencheu de 1 a 2 das 3
-  vagas. "Entender economia comportamental" completa, mas com muitos livros
+- A entrada de ruído deve terminar sem recomendações: ela baixa a
+  completude média e foi a única execução com erro (1/40, "nenhum livro
+  encontrado").
+- Pontos fracos: "ler um romance envolvente" caiu no legado em 3 de 5
+  execuções (duas vazias), "biografia de um cientista" preencheu 1 ou 2
+  das 3 vagas, e "entender economia comportamental" teve muitos livros
   "incerto" (9/14).
 
-### Medições anteriores
+<details>
+<summary>Medições anteriores</summary>
 
 | Medição | Modelo | n por objetivo | Completude | Fallback | "Incerto" | p50 / p95 |
 |---|---|---|---|---|---|---|
-| [2026-09-10](backend/evals/results/group1_2026-09-10.md) | `llama3.2:3b` (local) | 1 | 79.2% | 25.0% | 21.1% | 38s / 49s |
-| [2026-12-14](backend/evals/results/group1_2026-12-14.md) | `gemini-3.5-flash-lite` | 1 | 87.5% | 25.0% | 9.5% | 19.1s / 26.0s |
+| [2026-09-10](backend/evals/results/group1_2026-09-10.md) | `llama3.2:3b` (local) | 1 | 79,2% | 25,0% | 21,1% | 38 s / 49 s |
+| [2026-12-14](backend/evals/results/group1_2026-12-14.md) | `gemini-3.5-flash-lite` | 1 | 87,5% | 25,0% | 9,5% | 19,1 s / 26,0 s |
 
-⚠️ Com n=1 por objetivo, cada medição anterior é só um retrato pontual (o
-LLM não é determinístico): a diferença para a medição com n=5 mostra
-justamente isso. Compare execuções com `--runs 5` ou mais antes de tomar
-decisões com base nesses números.
+Com uma execução por objetivo, cada uma é só um retrato pontual: o LLM não
+é determinístico, e a diferença para a medição com n=5 mostra isso.
 
-### Como rodar
+</details>
+
+Para rodar (o script cria e apaga um usuário de teste, então use um banco
+separado):
 
 ```bash
 cd backend
+POSTGRES_DB=books_eval uv run alembic upgrade head
 POSTGRES_DB=books_eval uv run python -m evals.run_group1_metrics --runs 5 --eu-sei-que-isso-usa-o-banco-configurado
 ```
 
-Aponte `POSTGRES_DB` (e demais variáveis de `api/core/config.py`) para um
-banco de teste, não o de desenvolvimento — o script cria e apaga um
-usuário fake por execução. Ver o docstring do script para detalhes de
-custo/tokens e das ressalvas de cada métrica.
+## Limitações e próximos passos
 
-## Limitações conhecidas
-
-- O modo do composer (objetivo ou gênero) ainda define o tipo da
-  entrada; o agente só decide entre ajuste e pedido novo dentro do modo
-  objetivo.
-- Não há checagem de duplicidade de objetivo nem validação do que é
-  digitado como "gênero" (aceita qualquer texto).
-- Ajustes que o Google Books não permite verificar (ex.: páginas
-  ausentes no registro) não reprovam o livro: a avaliação só rejeita
-  quando os dados mostram que o ajuste foi violado.
-
-## Próximos passos possíveis
-
-- Validação/normalização de gênero (lista conhecida + confirmação para
-  texto fora do padrão).
-- Deixar o agente decidir também entre objetivo e gênero, dispensando o
-  seletor de modo do composer.
+- O composer ainda pede para escolher entre objetivo e gênero; o agente só
+  decide entre ajuste e pedido novo. Próximo passo: deixar o agente
+  decidir também isso.
+- O texto digitado como gênero não é validado nem normalizado.
+- Ajustes que o Google Books não permite verificar (ex.: livro sem número
+  de páginas) não reprovam o livro.
+- Os evals medem o pipeline, não a relevância das recomendações.
