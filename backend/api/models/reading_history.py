@@ -2,7 +2,7 @@ import enum
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import DateTime, Enum, ForeignKey, String, func
+from sqlalchemy import DateTime, Enum, ForeignKey, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from api.database.base import Base
@@ -25,6 +25,10 @@ class FeedbackLeitura(str, enum.Enum):
 
 class ReadingHistory(Base):
     __tablename__ = "reading_history"
+    # Um livro aparece uma vez só no histórico de cada leitor.
+    __table_args__ = (
+        UniqueConstraint("user_id", "book_id", name="uq_reading_history_user_book"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))

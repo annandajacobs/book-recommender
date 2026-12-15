@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from api.core.deps import get_current_user
@@ -21,11 +22,35 @@ def create_reading_entry(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    entry = ReadingHistory(user_id = current_user.id, **payload.model_dump())
+    """Adiciona um livro ao histórico. Livro que já está lá: 409."""
+    ja_existe = (
+        db.query(ReadingHistory.id)
+        .filter(
+            ReadingHistory.user_id == current_user.id,
+            ReadingHistory.book_id == payload.book_id,
+        )
+        .first()
+    )
+    if ja_existe:
+        raise _livro_repetido()
+
+    entry = ReadingHistory(user_id=current_user.id, **payload.model_dump())
     db.add(entry)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Dois pedidos ao mesmo tempo (clique duplo): a restrição única barra o segundo.
+        db.rollback()
+        raise _livro_repetido() from None
     db.refresh(entry)
     return entry
+
+
+def _livro_repetido() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="Esse livro já está no seu histórico de leitura.",
+    )
 
 
 @router.get("/", response_model=list[ReadingHistoryOut])

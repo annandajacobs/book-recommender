@@ -16,13 +16,24 @@ from api.schemas.user_goal import (
 
 router = APIRouter(prefix="/api/v1/goals", tags=["goals"])
 
+
+def _desativar_outros(db: Session, user_id: int, manter_id: int | None = None) -> None:
+    """Só um objetivo fica ativo por vez: desativa os demais (sem commit)."""
+    query = db.query(UserGoal).filter(UserGoal.user_id == user_id, UserGoal.ativo.is_(True))
+    if manter_id is not None:
+        query = query.filter(UserGoal.id != manter_id)
+    query.update({UserGoal.ativo: False}, synchronize_session="fetch")
+
+
 @router.post("/", response_model=GoalOut, status_code=status.HTTP_201_CREATED)
 def create_goal(
     payload: GoalCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    goal = UserGoal(user_id=current_user.id, **payload.model_dump())
+    # O objetivo novo passa a ser o ativo.
+    _desativar_outros(db, current_user.id)
+    goal = UserGoal(user_id=current_user.id, ativo=True, **payload.model_dump())
     db.add(goal)
     db.commit()
     db.refresh(goal)
@@ -59,8 +70,26 @@ def update_goal(
     current_user: User = Depends(get_current_user),
 ):
     goal = _get_owned_goal(goal_id, db, current_user)
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    campos = payload.model_dump(exclude_unset=True)
+    if campos.get("ativo"):
+        _desativar_outros(db, current_user.id, manter_id=goal.id)
+    for field, value in campos.items():
         setattr(goal, field, value)
+    db.commit()
+    db.refresh(goal)
+    return goal
+
+
+@router.post("/{goal_id}/ativar", response_model=GoalOut)
+def activate_goal(
+    goal_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Torna este o objetivo ativo, desativando os demais na mesma transação."""
+    goal = _get_owned_goal(goal_id, db, current_user)
+    _desativar_outros(db, current_user.id, manter_id=goal.id)
+    goal.ativo = True
     db.commit()
     db.refresh(goal)
     return goal
