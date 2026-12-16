@@ -5,7 +5,7 @@ linguagem natural e um agente sugere livros: um LLM (Gemini) **descobre**
 candidatos, o Google Books **confirma** que eles existem e regras
 determinísticas **ranqueiam** o resultado.
 
-![Tela de conversa com a última rodada de recomendações](docs/images/conversa.png)
+![Pedido de livros seguido do ajuste "indique um mais curto", reescrito pelo agente antes da nova busca](docs/images/ajuste-conversa.gif)
 
 | Ajuste na conversa | Meus pedidos | Celular |
 |---|---|---|
